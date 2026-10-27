@@ -1,7 +1,7 @@
 === Atarim - AI Agency for WordPress: Edit Pages, Fix Code, Update Plugins, SEO & Client Feedback ===
 Contributors: wpfeedback, pratapdungrani
 Tags: ai, agency, client feedback, automation, seo
-Stable tag: 5.1.8
+Stable tag: 5.1.9
 Requires at least: 6.0
 Requires PHP: 7.4
 Tested up to: 7.1.3
@@ -299,6 +299,12 @@ A free account includes one site and 200 AI credits. The paid plan is $67 a mont
 10. A workflow template. When a page review finishes, open a task for every critical issue and post it to Slack. You see the trigger, the actions and the credit cost before it runs.
 
 == Changelog ==
+
+= 5.1.9 =
+* **Safer media deletion** – before deleting an image, the assistant now checks whether it is used anywhere on the site (page content, page builders, galleries or settings), not just as a featured image, so images that are still in use are no longer reported as safe to delete.
+* **Protected sensitive data in database reads** – database queries can no longer return password hashes, security keys, session data or the Atarim connection secret, even when disguised using aliases or functions.
+* **Approval required to create theme files** – creating a new theme file now asks for approval first, matching the other code-related actions.
+* **Protected critical site settings** – the site address (WordPress address / Site address) can no longer be changed through the general settings tool, preventing accidental lockouts or redirects.
 
 = 5.1.8 =
 * **Use plugins' own AI tools** - when a site has a plugin that provides its own AI tools (such as Elementor or WS Form), the assistant can now use those native tools directly, falling back to Atarim's own when they aren't available.

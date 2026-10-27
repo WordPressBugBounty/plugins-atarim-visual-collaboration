@@ -38,7 +38,14 @@ class AVCF_WPAL_REST {
     public function __construct() {
         $this->stats = new AVCF_WPAL_Stats();
         $this->auth  = new AVCF_MCP_Auth();
-        add_action( 'rest_api_init', array( $this, 'avcf_wpal_register_routes' ) );
+    }
+
+    /**
+     * Instantiate and register the REST routes. Called once from the cluster loader.
+     */
+    public static function boot() {
+        $self = new self();
+        add_action( 'rest_api_init', array( $self, 'avcf_wpal_register_routes' ) );
     }
 
     public function avcf_wpal_register_routes() {
@@ -85,5 +92,3 @@ class AVCF_WPAL_REST {
         return new WP_REST_Response( $this->stats->avcf_wpal_get_yesterday_links(), 200 );
     }
 }
-
-new AVCF_WPAL_REST();

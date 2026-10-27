@@ -190,7 +190,7 @@ class AVCF_Abilities_ReadOnly {
         $self = $this;
         wp_register_ability( 'atarim/run-select-query', [
             'label'        => 'Run Read-only SQL Query (read-only floor)',
-            'description'  => 'Run a SINGLE read-only SQL statement against the WordPress database and return the rows. Only one statement is allowed and it must begin with SELECT, SHOW, DESCRIBE, EXPLAIN or WITH; stacked statements, INTO OUTFILE/DUMPFILE and LOAD_FILE are rejected. Credential columns (user_pass, user_activation_key) and auth meta (session_tokens, application passwords) are redacted in the results. At most 500 rows are returned (truncated=true if more). NOTE: read-only is enforced by statement validation, which is defense-in-depth, not a hard database guarantee.',
+            'description'  => 'Run a SINGLE read-only SQL statement against the WordPress database and return the rows. Only one statement is allowed and it must begin with SELECT, SHOW, DESCRIBE, EXPLAIN or WITH; stacked statements, INTO OUTFILE/DUMPFILE and LOAD_FILE are rejected. Queries that reference credential columns (user_pass, user_activation_key), auth meta (session_tokens, application passwords) or the Atarim connection secret are REFUSED outright (aliases, functions and subqueries cannot bypass this); result-level redaction is kept as a backstop. This is validation-based defence-in-depth, not a hard database guarantee. At most 500 rows are returned (truncated=true if more). NOTE: read-only is enforced by statement validation, which is defense-in-depth, not a hard database guarantee.',
             'category'     => 'atarim',
             'input_schema' => [
                 'type'       => 'object',
@@ -334,13 +334,71 @@ class AVCF_Abilities_ReadOnly {
         if ( preg_match( '/\bINTO\s+(OUTFILE|DUMPFILE)\b/i', $query ) || preg_match( '/\bLOAD_FILE\s*\(/i', $query ) ) {
             return [ 'error' => 'File access via SQL (INTO OUTFILE/DUMPFILE, LOAD_FILE) is not allowed.' ];
         }
+
+        // Reject the whole query if it references secret columns or keys ANYWHERE
+        // (column, alias, function arg, subquery, CASE, WHERE). Output redaction
+        // alone was bypassable by aliasing/wrapping the column (SELECT user_pass AS
+        // t1, CONCAT(user_pass), a subquery, CASE ...), so the robust guard is to
+        // refuse reading them at all - every bypass must still name the secret in
+        // the SQL text. This is validation-based defence-in-depth, not a database
+        // guarantee (a determined query could still obfuscate a column name);
+        // a DB user without SELECT on these would be the only hard guarantee.
+        $secret_refs = $this->avcf_secret_sql_refs();
+        foreach ( $secret_refs as $ref ) {
+            if ( preg_match( '/\b' . preg_quote( $ref, '/' ) . '\b/i', $query ) ) {
+                return [ 'error' => sprintf( 'Refused: the query references a protected value (%s). Credential columns, auth meta and the Atarim connection secret cannot be read through this tool.', $ref ) ];
+            }
+        }
+
+        // Generic pattern guard: refuse references to names that look like secrets
+        // (third-party passwords, API keys, tokens), which cannot be enumerated by
+        // name. Over-blocks some innocent names containing these words - acceptable
+        // for a credential-reading tool - and is not exhaustive (a secret stored
+        // under an innocuous name will not match). Filterable off if too strict.
+        $secret_pattern = apply_filters(
+            'avcf_sql_secret_pattern',
+            '/\b[a-z0-9_]*(password|passwd|secret|api[_-]?key|apikey|private[_-]?key|client[_-]?secret|access[_-]?token|auth[_-]?token)[a-z0-9_]*\b/i'
+        );
+        if ( $secret_pattern && preg_match( $secret_pattern, $query, $hit ) ) {
+            return [ 'error' => sprintf( 'Refused: the query references a value that looks like a credential (%s). Passwords, API keys, tokens and similar secrets cannot be read through this tool.', $hit[0] ) ];
+        }
+
         return [ 'sql' => $query ];
+    }
+
+    /**
+     * Names that must never be readable through the SQL tool - credential columns,
+     * auth meta keys, and Atarim's own connection secret / sensitive settings.
+     * A query referencing any of these (by column, alias, function, subquery, etc.)
+     * is refused outright by validate_select. Filterable so a site can extend it.
+     */
+    protected function avcf_secret_sql_refs() {
+        $refs = [
+            // User credentials.
+            'user_pass',
+            'user_activation_key',
+            'session_tokens',
+            '_application_passwords',
+            // Atarim connection secret.
+            'avc_atarim_secret_token',
+            // WordPress secret keys / salts (forge cookies & nonces).
+            'auth_key',
+            'auth_salt',
+            'logged_in_key',
+            'logged_in_salt',
+            'nonce_key',
+            'nonce_salt',
+            // Core mail password, stored in plaintext in options.
+            'mailserver_pass',
+        ];
+        return (array) apply_filters( 'avcf_sql_secret_refs', $refs );
     }
 
     /** Redact credential columns / auth meta in query results. */
     public function redact_rows( $rows ) {
-        $secret_cols = [ 'user_pass', 'user_activation_key' ];
-        $secret_meta = [ 'session_tokens', '_application_passwords' ];
+        $secret_cols   = [ 'user_pass', 'user_activation_key' ];
+        $secret_meta   = [ 'session_tokens', '_application_passwords' ];
+        $secret_option = [ 'avc_atarim_secret_token' ];
         foreach ( $rows as &$row ) {
             if ( ! is_array( $row ) ) {
                 continue;
@@ -353,6 +411,10 @@ class AVCF_Abilities_ReadOnly {
             // usermeta-shaped rows: redact auth meta values by key.
             if ( isset( $row['meta_key'], $row['meta_value'] ) && in_array( $row['meta_key'], $secret_meta, true ) ) {
                 $row['meta_value'] = '[REDACTED]';
+            }
+            // options-shaped rows: redact the Atarim connection secret by name.
+            if ( isset( $row['option_name'], $row['option_value'] ) && in_array( $row['option_name'], $secret_option, true ) ) {
+                $row['option_value'] = '[REDACTED]';
             }
         }
         unset( $row );

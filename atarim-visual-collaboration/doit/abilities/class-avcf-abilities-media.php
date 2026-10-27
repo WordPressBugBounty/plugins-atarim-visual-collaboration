@@ -41,6 +41,100 @@ if ( ! defined('ABSPATH') ) {
 
 class AVCF_Abilities_Media extends AVCF_Abilities_Base {
 
+    /**
+     * Generic, builder-agnostic "is this attachment referenced anywhere" check.
+     *
+     * Beyond featured-image (_thumbnail_id), this looks for the attachment's own
+     * fingerprints - its id (wp-image-<id>, "id":<id>) and its file URL - across
+     * post_content, postmeta (Elementor/Bricks/Divi/WPBakery/gallery/custom data)
+     * and options (widgets, theme mods, builder globals). Because it matches the
+     * image's own id/URL rather than parsing each builder, it covers any builder
+     * with no per-plugin code.
+     *
+     * Short-circuits at the first match (we only need yes/no, not a count), scans
+     * only live parents (publish/draft/pending/private/future - never revisions),
+     * and is filterable so an exotic storage format can add its own check.
+     *
+     * @return array { in_use:bool, where:string[] }  where names the surfaces matched.
+     */
+    protected function avcf_media_usage( $id ) {
+        global $wpdb;
+
+        $id    = (int) $id;
+        $where = [];
+
+        // Featured image (indexed, cheap) - always checked first.
+        $featured = (int) $wpdb->get_var( $wpdb->prepare(
+            "SELECT COUNT(*) FROM {$wpdb->postmeta} WHERE meta_key = '_thumbnail_id' AND meta_value = %s",
+            (string) $id
+        ) );
+        if ( $featured > 0 ) {
+            $where[] = 'featured_image';
+        }
+
+        // Build the fingerprints: the id as used in markup/JSON, and the file URL.
+        $url      = (string) wp_get_attachment_url( $id );
+        $url_frag = '';
+        if ( $url !== '' ) {
+            // Match on the URL path minus any size suffix, so resized variants
+            // (-150x150 etc.) and protocol/host differences still match.
+            $parsed   = wp_parse_url( $url, PHP_URL_PATH );
+            $url_frag = $parsed ? preg_replace( '/-\d+x\d+(?=\.[a-zA-Z0-9]+$)/', '', (string) $parsed ) : $url;
+        }
+
+        $live = "post_status IN ('publish','draft','pending','private','future')";
+
+        // post_content: wp-image-<id>, "id":<id>, or the file URL.
+        if ( empty( $where ) ) {
+            $like_class = '%' . $wpdb->esc_like( 'wp-image-' . $id ) . '%';
+            $like_json  = '%' . $wpdb->esc_like( '"id":' . $id ) . '%';
+            $sql        = "SELECT ID FROM {$wpdb->posts} WHERE {$live} AND ( post_content LIKE %s OR post_content LIKE %s";
+            $args       = [ $like_class, $like_json ];
+            if ( $url_frag !== '' ) {
+                $sql   .= " OR post_content LIKE %s";
+                $args[] = '%' . $wpdb->esc_like( $url_frag ) . '%';
+            }
+            $sql .= ' ) LIMIT 1';
+            if ( $wpdb->get_var( $wpdb->prepare( $sql, $args ) ) ) {
+                $where[] = 'post_content';
+            }
+        }
+
+        // postmeta: builder trees and custom meta store the id as "id":<id> (or
+        // quoted) and/or the URL. Skip revisions by joining to live parents.
+        if ( empty( $where ) ) {
+            $like_json  = '%' . $wpdb->esc_like( '"id":' . $id ) . '%';
+            $like_jsonq = '%' . $wpdb->esc_like( '"id":"' . $id . '"' ) . '%';
+            $sql        = "SELECT pm.post_id FROM {$wpdb->postmeta} pm INNER JOIN {$wpdb->posts} p ON p.ID = pm.post_id WHERE {$live} AND ( pm.meta_value LIKE %s OR pm.meta_value LIKE %s";
+            $args       = [ $like_json, $like_jsonq ];
+            if ( $url_frag !== '' ) {
+                $sql   .= " OR pm.meta_value LIKE %s";
+                $args[] = '%' . $wpdb->esc_like( $url_frag ) . '%';
+            }
+            $sql .= ' ) LIMIT 1';
+            if ( $wpdb->get_var( $wpdb->prepare( $sql, $args ) ) ) {
+                $where[] = 'post_meta';
+            }
+        }
+
+        // options: widgets, theme mods, builder globals.
+        if ( empty( $where ) && $url_frag !== '' ) {
+            $sql = "SELECT option_id FROM {$wpdb->options} WHERE option_value LIKE %s OR option_value LIKE %s LIMIT 1";
+            if ( $wpdb->get_var( $wpdb->prepare( $sql, '%' . $wpdb->esc_like( $url_frag ) . '%', '%' . $wpdb->esc_like( '"id":' . $id ) . '%' ) ) ) {
+                $where[] = 'options';
+            }
+        }
+
+        $usage = [
+            'in_use'   => ! empty( $where ),
+            'featured' => $featured,
+            'where'    => $where,
+        ];
+
+        // Let a site/builder with an exotic format contribute its own verdict.
+        return (array) apply_filters( 'avcf_media_usage', $usage, $id );
+    }
+
     public function register() {
 
         // ---- list-media ----
@@ -280,7 +374,7 @@ class AVCF_Abilities_Media extends AVCF_Abilities_Base {
         // ---- get-media ----
         wp_register_ability( 'atarim/get-media', [
             'label'               => 'Get Media',
-            'description'         => 'Returns full detail for a single attachment by ID: file URL, MIME type, alt text, caption, description, dimensions, file size (read from disk), and the post it is attached to (if any). Also reports usage signal: in_use_as_featured_media counts how many posts use this as their _thumbnail_id.',
+            'description'         => 'Returns full detail for a single attachment by ID: file URL, MIME type, alt text, caption, description, dimensions, file size (read from disk), and the post it is attached to (if any). Also reports usage: in_use (whether this image is referenced anywhere - featured image, post content, post meta incl. page builders, or options), in_use_where (which surfaces matched), and in_use_as_featured_media (featured-image count). Detection matches the image id/URL and is strong but not guaranteed exhaustive.',
             'category'            => 'atarim',
             'input_schema'        => [
                 'type'       => 'object',
@@ -346,12 +440,10 @@ class AVCF_Abilities_Media extends AVCF_Abilities_Base {
                     $file_missing = false;
                 }
 
-                // Featured-image usage count via _thumbnail_id meta lookup.
-                global $wpdb;
-                $featured_uses = (int) $wpdb->get_var( $wpdb->prepare(
-                    "SELECT COUNT(*) FROM {$wpdb->postmeta} WHERE meta_key = '_thumbnail_id' AND meta_value = %s",
-                    (string) $id
-                ) );
+                // Usage signal: featured image + a generic scan of content, meta
+                // (incl. page builders) and options for this image id/URL.
+                $usage         = $this->avcf_media_usage( $id );
+                $featured_uses = (int) $usage['featured'];
 
                 // Intermediate sizes (thumbnail, medium, large, etc.).
                 $sizes = [];
@@ -386,6 +478,8 @@ class AVCF_Abilities_Media extends AVCF_Abilities_Base {
                     'file_size'                => $file_size,
                     'file_missing'             => $file_missing,
                     'in_use_as_featured_media' => $featured_uses,
+                    'in_use'                   => ! empty( $usage['in_use'] ),
+                    'in_use_where'             => $usage['where'],
                     'sizes'                    => $sizes,
                     'message'                  => 'OK.',
                 ];
@@ -620,7 +714,7 @@ class AVCF_Abilities_Media extends AVCF_Abilities_Base {
         // ---- delete-media ----
         wp_register_ability( 'atarim/delete-media', [
             'label'               => 'Delete Media',
-            'description'         => 'Deletes a single attachment from the library and removes the underlying file(s) from disk. By default refuses if the attachment is referenced as a featured image on any post — pass confirm_in_use: true to delete anyway (the affected posts lose their featured image). Important limitation: in-use detection ONLY checks featured-image references. Attachments embedded directly in post content via URL, used by page builders, or referenced from custom meta are NOT detected as in-use. The AI / caller should treat confirm_in_use: true as "I have audited usage independently".',
+            'description'         => 'Deletes a single attachment from the library and removes the underlying file(s) from disk. By default refuses if the attachment appears to be in use — detection scans featured image, post content, post meta (including page builders like Elementor/Bricks/Divi/WPBakery) and options for this image id/URL. Pass confirm_in_use: true to delete anyway. Detection is strong but not guaranteed exhaustive, so confirm_in_use still means "I have verified this is safe to delete." Deletion is permanent (original file and all sizes).',
             'category'            => 'atarim',
             'input_schema'        => [
                 'type'       => 'object',
@@ -664,21 +758,20 @@ class AVCF_Abilities_Media extends AVCF_Abilities_Base {
                     return [ 'success' => false, 'id' => $id, 'message' => 'Permission denied.' ];
                 }
 
-                global $wpdb;
-                $featured_uses = (int) $wpdb->get_var( $wpdb->prepare(
-                    "SELECT COUNT(*) FROM {$wpdb->postmeta} WHERE meta_key = '_thumbnail_id' AND meta_value = %s",
-                    (string) $id
-                ) );
+                $usage         = $this->avcf_media_usage( $id );
+                $featured_uses = (int) $usage['featured'];
 
-                if ( $featured_uses > 0 && ! $confirm ) {
+                if ( ! empty( $usage['in_use'] ) && ! $confirm ) {
                     return [
                         'success'                  => false,
                         'id'                       => $id,
+                        'in_use'                   => true,
+                        'in_use_where'             => $usage['where'],
                         'in_use_as_featured_media' => $featured_uses,
                         'message'                  => sprintf(
-                            'Attachment %d is the featured image on %d post(s). Pass confirm_in_use: true to delete anyway (those posts will lose their featured image). NOTE: in-use detection does NOT scan post content or custom meta — verify usage independently before confirming.',
+                            'Attachment %d appears to be in use (%s). Pass confirm_in_use: true to delete anyway. Detection scans featured image, post content, post meta (incl. page builders) and options for this image id/URL, but cannot be guaranteed exhaustive.',
                             $id,
-                            $featured_uses
+                            implode( ', ', $usage['where'] )
                         ),
                     ];
                 }
@@ -709,7 +802,7 @@ class AVCF_Abilities_Media extends AVCF_Abilities_Base {
         // ---- bulk-delete-media ----
         wp_register_ability( 'atarim/bulk-delete-media', [
             'label'               => 'Bulk Delete Media',
-            'description'         => 'Deletes many attachments in a single call. DRY-RUN BY DEFAULT — call with dry_run: false to actually delete. In dry-run mode returns the list of attachments that WOULD be deleted (and which are in use). Same featured-image safety guard as delete-media: attachments used as featured images are skipped unless confirm_in_use: true. Same caveat: in-use detection only checks featured-image references, not post content / meta / page builders.',
+            'description'         => 'Deletes many attachments in a single call. DRY-RUN BY DEFAULT — call with dry_run: false to actually delete. In dry-run mode returns the list of attachments that WOULD be deleted (and which are in use). Same safety guard as delete-media: attachments that appear in use (featured image, post content, post meta incl. page builders, or options) are skipped unless confirm_in_use: true. Detection is strong but not guaranteed exhaustive.',
             'category'            => 'atarim',
             'input_schema'        => [
                 'type'       => 'object',
@@ -802,17 +895,17 @@ class AVCF_Abilities_Media extends AVCF_Abilities_Base {
                         continue;
                     }
 
-                    $featured_uses = (int) $wpdb->get_var( $wpdb->prepare(
-                        "SELECT COUNT(*) FROM {$wpdb->postmeta} WHERE meta_key = '_thumbnail_id' AND meta_value = %s",
-                        (string) $id
-                    ) );
+                    $usage         = $this->avcf_media_usage( $id );
+                    $featured_uses = (int) $usage['featured'];
 
-                    if ( $featured_uses > 0 && ! $confirm ) {
+                    if ( ! empty( $usage['in_use'] ) && ! $confirm ) {
                         $results[] = [
                             'id'                       => $id,
                             'action'                   => 'skipped',
+                            'in_use'                   => true,
+                            'in_use_where'             => $usage['where'],
                             'in_use_as_featured_media' => $featured_uses,
-                            'message'                  => sprintf( 'Used as featured image on %d post(s); pass confirm_in_use to delete.', $featured_uses ),
+                            'message'                  => sprintf( 'In use (%s); pass confirm_in_use to delete.', implode( ', ', $usage['where'] ) ),
                         ];
                         $skipped++;
                         continue;

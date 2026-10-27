@@ -911,7 +911,7 @@ class AVCF_Abilities_Theme_Files extends AVCF_Abilities_Base {
             'permission_callback' => function() { return current_user_can( 'edit_themes' ); },
             'meta' => [
                 'mcp' => [ 'public' => true, 'type' => 'tool' ],
-                'annotations' => [ 'readonly' => false, 'destructive' => false, 'idempotent' => false ],
+                'annotations' => [ 'readonly' => false, 'destructive' => true, 'idempotent' => false ],
             ],
         ] );
 

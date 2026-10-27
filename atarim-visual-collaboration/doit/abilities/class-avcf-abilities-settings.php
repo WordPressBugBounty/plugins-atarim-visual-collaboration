@@ -102,8 +102,6 @@ class AVCF_Abilities_Settings extends AVCF_Abilities_Base {
                     'blogname'        => [ 'type' => 'string', 'description' => 'Site title.' ],
                     'blogdescription' => [ 'type' => 'string', 'description' => 'Site tagline.' ],
                     'admin_email'     => [ 'type' => 'string', 'description' => 'Administrator email address. Validated for format; set directly without verification flow.' ],
-                    'siteurl'         => [ 'type' => 'string', 'description' => 'WordPress address (URL). Be cautious — wrong values can lock the admin out.' ],
-                    'home'            => [ 'type' => 'string', 'description' => 'Site URL the public sees. Often equal to siteurl.' ],
                     'timezone_string' => [ 'type' => 'string', 'description' => 'Region/City timezone (e.g. "America/New_York"). Setting this clears gmt_offset.' ],
                     'gmt_offset'      => [ 'type' => [ 'string', 'number' ], 'description' => 'Numeric offset from UTC (-12 to 14, half-hour increments). Setting this clears timezone_string.' ],
                     'date_format'     => [ 'type' => 'string', 'description' => 'PHP date format string (e.g. "F j, Y").' ],
@@ -144,13 +142,16 @@ class AVCF_Abilities_Settings extends AVCF_Abilities_Base {
                     delete_option( 'new_admin_email' );
                     $updated[] = 'admin_email';
                 }
-                if ( array_key_exists( 'siteurl', $input ) ) {
-                    update_option( 'siteurl', esc_url_raw( (string) $input['siteurl'] ) );
-                    $updated[] = 'siteurl';
-                }
-                if ( array_key_exists( 'home', $input ) ) {
-                    update_option( 'home', esc_url_raw( (string) $input['home'] ) );
-                    $updated[] = 'home';
+                // siteurl / home are takeover-grade (a wrong value can lock the
+                // admin out or redirect the whole site). update-option already
+                // refuses them by name; refuse them here too so the settings tool
+                // is not an unguarded second door to the same keys.
+                if ( array_key_exists( 'siteurl', $input ) || array_key_exists( 'home', $input ) ) {
+                    return [
+                        'success' => false,
+                        'updated' => $updated,
+                        'message' => 'Refused: siteurl and home cannot be changed through this tool - a wrong value can lock the site or admin out. Change them from the WordPress Settings screen if needed.',
+                    ];
                 }
                 // Timezone: setting one clears the other (WP admin behaviour).
                 if ( array_key_exists( 'timezone_string', $input ) && array_key_exists( 'gmt_offset', $input ) ) {

@@ -73,6 +73,12 @@ class AVCF_MCP {
     private $cluster_map = [];
 
     /**
+     * True once the current request has authenticated as an Atarim AI request
+     * (valid X-Atarim-Token). Read by the WP Activity Log logger to tag entries.
+     */
+    private static $is_ai_request = false;
+
+    /**
      * Ability name => first-sentence description, built during server setup.
      *
      * @var array<string,string>
@@ -627,6 +633,14 @@ class AVCF_MCP {
         return $result;
     }
 
+    /**
+     * Whether the current request authenticated as an Atarim AI request.
+     * Exposed (and filterable) so integrations can tell AI-driven requests apart.
+     */
+    public static function avcf_is_ai_request() {
+        return (bool) apply_filters( 'avcf_is_atarim_ai_request', self::$is_ai_request );
+    }
+
     public function avcf_mcp_authenticate_request( $user_id ) {
         if ( ! isset( $_SERVER['REQUEST_URI'] ) ) {
             return $user_id;
@@ -822,7 +836,11 @@ class AVCF_MCP {
                     return false;
                 }
 
-                return hash_equals( $stored_token, $incoming_token );
+                $is_valid = hash_equals( $stored_token, $incoming_token );
+                if ( $is_valid ) {
+                    self::$is_ai_request = true;
+                }
+                return $is_valid;
             }
         );
     }

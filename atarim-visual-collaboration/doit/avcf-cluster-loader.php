@@ -25,6 +25,9 @@ if ( ! defined('ABSPATH') ) {
 require_once( AVCF_PLUGIN_DIR . 'third-party/wp-activity-log/class-avcf-wpal-detector.php' );
 require_once( AVCF_PLUGIN_DIR . 'third-party/wp-activity-log/class-avcf-wpal-stats.php' );
 require_once( AVCF_PLUGIN_DIR . 'third-party/wp-activity-log/class-avcf-wpal-rest.php' );
+AVCF_WPAL_REST::boot();
+require_once( AVCF_PLUGIN_DIR . 'third-party/wp-activity-log/class-avcf-wpal-logger.php' );
+AVCF_WPAL_Logger::boot();
 
 // WooCommerce integration — detector is safe to load eagerly (no abilities-base dependency).
 // Ability classes themselves are loaded inside the MCP conditional block below.
