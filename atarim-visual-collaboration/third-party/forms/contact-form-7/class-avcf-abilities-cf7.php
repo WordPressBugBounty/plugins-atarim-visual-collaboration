@@ -38,6 +38,7 @@ class AVCF_Abilities_CF7 extends AVCF_Abilities_Base {
         $this->register_get_additional_settings();
         $this->register_update_notifications();
         $this->register_duplicate_form();
+        $this->register_test_submit();
     }
 
     /* ------------------------------ shared ----------------------------- */
@@ -228,5 +229,77 @@ class AVCF_Abilities_CF7 extends AVCF_Abilities_Base {
             'permission_callback' => function() use ( $self ) { return $self->can_edit(); },
             'meta' => $this->write_meta( false ),
         ] );
+    }
+
+    /* ---------------------------- test-submit -------------------------- */
+
+    private function register_test_submit() {
+        $self = $this;
+        wp_register_ability( 'atarim/cf7-test-submit', [
+            'label' => 'Test-Submit CF7 Form', 'category' => 'atarim',
+            'description' => 'Submit a CF7 form end to end in test mode: real validation and real notification building, but no email reaches the site\'s recipients. mail:"suppress" (default) intercepts every email and returns its original recipients and subject; mail:"redirect" sends them only to redirect_to with a "[Test]" subject. Integrations hooked on submission (Brevo/Sendinblue, CRMs, webhooks) are detached unless allow_integrations:true, and listed. Flamingo does not store the test entry unless keep_entry:true. fields are keyed by the form-tag names from atarim/cf7-get-form (checkboxes take an array; acceptance boxes need a value). Refuses Stripe payment forms.',
+            'input_schema' => [ 'type' => 'object', 'properties' => [ 'form_id' => [ 'type' => 'integer', 'minimum' => 1 ] ] + AVCF_Form_Test_Submit::input_properties(), 'required' => [ 'form_id', 'fields' ], 'additionalProperties' => false ],
+            'output_schema'=> AVCF_Form_Test_Submit::output_schema(),
+            'execute_callback' => function( $input = [] ) use ( $self ) { return $self->test_submit( $input ); },
+            'permission_callback' => function() use ( $self ) { return $self->can_edit(); },
+            'meta' => $this->write_meta( false ),
+        ] );
+    }
+
+    public function test_submit( $input ) {
+        $cf7 = AVCF_CF7_Helpers::get_cf7( (int) $input['form_id'] );
+        if ( ! $cf7 || ! method_exists( $cf7, 'submit' ) ) { return [ 'success' => false, 'message' => 'Form not found.' ]; }
+        if ( $cf7->scan_form_tags( [ 'type' => [ 'stripe' ] ] ) ) { return [ 'success' => false, 'message' => 'This form takes a Stripe payment; payment forms cannot be test-submitted.' ]; }
+        if ( class_exists( 'WPCF7_Submission' ) && WPCF7_Submission::get_instance() ) { return [ 'success' => false, 'message' => 'A Contact Form 7 submission already ran in this request; call again on its own.' ]; }
+
+        $guard = AVCF_Form_Test_Submit::from_input( $input );
+        if ( is_string( $guard ) ) { return [ 'success' => false, 'message' => $guard ]; }
+
+        $keep_entry = ! empty( $input['keep_entry'] );
+        $allow      = ! empty( $input['allow_integrations'] );
+        $classify   = function( $cb ) use ( $keep_entry ) {
+            if ( 'wpcf7_flamingo_submit' === $cb ) { return $keep_entry ? AVCF_Form_Test_Submit::KEEP : AVCF_Form_Test_Submit::DROP; }
+            return AVCF_Form_Test_Submit::INTEGRATION;
+        };
+
+        $post_backup = $_POST;
+        $_POST = wp_slash( (array) ( $input['fields'] ?? [] ) ) + [
+            '_wpcf7'                => (int) $cf7->id(),
+            '_wpcf7_version'        => defined( 'WPCF7_VERSION' ) ? WPCF7_VERSION : '',
+            '_wpcf7_locale'         => (string) $cf7->locale(),
+            '_wpcf7_unit_tag'       => 'wpcf7-f' . (int) $cf7->id() . '-o1',
+            '_wpcf7_container_post' => 0,
+        ];
+        add_filter( 'wpcf7_skip_spam_check', '__return_true', PHP_INT_MAX );
+        if ( $guard->plugin_should_skip_mail() ) { add_filter( 'wpcf7_skip_mail', '__return_true', PHP_INT_MAX ); }
+
+        try {
+            $run = $guard->run( function() use ( $cf7 ) { return $cf7->submit(); }, [ 'wpcf7_before_send_mail', 'wpcf7_mail_sent', 'wpcf7_mail_failed', 'wpcf7_submit' ], $classify, $allow );
+        } finally {
+            $_POST = $post_backup;
+            remove_filter( 'wpcf7_skip_spam_check', '__return_true', PHP_INT_MAX );
+            remove_filter( 'wpcf7_skip_mail', '__return_true', PHP_INT_MAX );
+        }
+
+        $result = (array) $run['result'];
+        $status = isset( $result['status'] ) ? (string) $result['status'] : 'unknown';
+        $errors = [];
+        foreach ( (array) ( $result['invalid_fields'] ?? [] ) as $name => $f ) {
+            $errors[ (string) $name ] = is_array( $f ) && isset( $f['reason'] ) ? (string) $f['reason'] : '';
+        }
+        $ok = 'mail_sent' === $status;
+
+        return [
+            'success'          => $ok,
+            'status'           => $status,
+            'errors'           => (object) $errors,
+            'intercepted_mail' => $guard->mails(),
+            'entry_id'         => 0,
+            'entry_deleted'    => false,
+        ] + $guard->integration_keys( $run['integrations'], $allow ) + [
+            'message' => $ok
+                ? 'Test submission accepted. ' . $guard->mail_summary() . ( $keep_entry ? ' Flamingo kept the entry.' : ' No entry stored.' )
+                : sprintf( 'Submission not accepted (%s): %s', $status, isset( $result['message'] ) ? wp_strip_all_tags( (string) $result['message'] ) : '' ),
+        ];
     }
 }

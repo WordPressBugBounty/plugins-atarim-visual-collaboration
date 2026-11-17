@@ -939,7 +939,7 @@ class AVCF_Abilities_Content extends AVCF_Abilities_Base {
                 $created_msg = empty( $meta_written ) ? 'Content created.' : sprintf( 'Content created; %d meta key(s) set: %s.', count( $meta_written ), implode( ', ', $meta_written ) );
 
                 return array_merge( [
-                    'success'        => $content_ok,
+                    'success'        => true,
                     'id'             => $post_id,
                     'title'          => $post->post_title,
                     'slug'           => $post->post_name,
@@ -1322,7 +1322,7 @@ class AVCF_Abilities_Content extends AVCF_Abilities_Base {
                 $content_ok = ! array_key_exists( 'content_verified', $content_receipt ) || $content_receipt['content_verified'];
 
                 return array_merge( [
-                    'success'        => $content_ok,
+                    'success'        => true,
                     'id'             => $id,
                     'title'          => $fresh->post_title,
                     'slug'           => $fresh->post_name,

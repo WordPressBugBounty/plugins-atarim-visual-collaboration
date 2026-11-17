@@ -143,6 +143,47 @@ class AVCF_MCP {
 
         // Fetch MCP token when plugin is updated.
         add_action( 'upgrader_process_complete', [ $this, 'avcf_mcp_on_plugin_update' ], 10, 2 );
+
+        // Keep an AI edit to an already-published post out of core's pingback and enclosure pass.
+        add_action( 'transition_post_status', [ $this, 'avcf_mcp_hold_republish_pings' ], 10, 3 );
+    }
+
+    /**
+     * Saving a post that is already published fires publish_post again, and
+     * core's _publish_post_hook flags it for a pingback and enclosure pass that
+     * HEAD-requests every link in the post. A bulk AI edit of published posts
+     * then sends hundreds of requests from the site to itself, each holding a
+     * PHP worker, which is enough to take a small host down. An edit is not a
+     * new publication, so for an Atarim AI request the hook is left out of that
+     * one save and put back as soon as the save is done; a post published for
+     * the first time still pings as usual.
+     *
+     * @param string  $new_status New post status.
+     * @param string  $old_status Previous post status.
+     * @param WP_Post $post       The post being saved.
+     */
+    public function avcf_mcp_hold_republish_pings( $new_status, $old_status, $post ) {
+        if ( 'publish' !== $new_status || 'publish' !== $old_status || ! self::avcf_is_ai_request() ) {
+            return;
+        }
+
+        if ( false === has_action( 'publish_post', '_publish_post_hook' ) ) {
+            return;
+        }
+
+        remove_action( 'publish_post', '_publish_post_hook', 5 );
+
+        $post_id = (int) $post->ID;
+        $restore = static function ( $saved_id ) use ( $post_id, &$restore ) {
+            if ( (int) $saved_id !== $post_id ) {
+                return;
+            }
+
+            add_action( 'publish_post', '_publish_post_hook', 5, 1 );
+            remove_action( 'wp_insert_post', $restore, 10 );
+        };
+
+        add_action( 'wp_insert_post', $restore, 10, 1 );
     }
 
     /**
@@ -174,6 +215,8 @@ class AVCF_MCP {
         $this->avcf_register_cluster( 'content', new AVCF_Abilities_Preview() );
         $this->avcf_register_cluster( 'design', new AVCF_Abilities_Block_Navigation() );
         $this->avcf_register_cluster( 'site', new AVCF_Abilities_Cache() );
+        $this->avcf_register_cluster( 'site', new AVCF_Abilities_Page_Cache() );
+        $this->avcf_register_cluster( 'comments', new AVCF_Abilities_Comments() );
         $this->avcf_register_cluster( 'diagnostics', new AVCF_Abilities_ReadOnly() );
         $this->avcf_register_cluster( 'advanced', new AVCF_Abilities_Batch() );
         $this->avcf_register_cluster( 'advanced', new AVCF_Abilities_ExecutePHP() );
@@ -245,6 +288,7 @@ class AVCF_MCP {
         $wpal_detector = new AVCF_WPAL_Detector();
         if ( $wpal_detector->avcf_wpal_is_available() ) {
             $this->avcf_register_cluster( 'activity-log', new AVCF_Abilities_WPAL() );
+            $this->avcf_register_cluster( 'activity-log', new AVCF_WPAL_Events() );
         }
 
         // Third-party: Advanced Custom Fields.
@@ -283,6 +327,16 @@ class AVCF_MCP {
             $this->avcf_register_cluster( 'shortpixel', new AVCF_Abilities_ShortPixel() );
         }
 
+        $wordfence_detector = new AVCF_Wordfence_Detector();
+        if ( $wordfence_detector->avcf_wordfence_is_available() ) {
+            $this->avcf_register_cluster( 'wordfence', new AVCF_Abilities_Wordfence() );
+        }
+
+        $imunify_detector = new AVCF_Imunify_Detector();
+        if ( $imunify_detector->avcf_imunify_is_available() ) {
+            $this->avcf_register_cluster( 'imunify', new AVCF_Abilities_Imunify() );
+        }
+
         $ewww_detector = new AVCF_EWWW_Detector();
         if ( $ewww_detector->avcf_ewww_is_available() ) {
             $this->avcf_register_cluster( 'ewww', new AVCF_Abilities_EWWW() );
@@ -301,6 +355,17 @@ class AVCF_MCP {
         $optimole_detector = new AVCF_Optimole_Detector();
         if ( $optimole_detector->avcf_optimole_is_available() ) {
             $this->avcf_register_cluster( 'optimole', new AVCF_Abilities_Optimole() );
+        }
+
+        // Email marketing: mailing list health.
+        $fluentcrm_detector = new AVCF_FluentCRM_Detector();
+        if ( $fluentcrm_detector->avcf_fluentcrm_is_available() ) {
+            $this->avcf_register_cluster( 'fluentcrm', new AVCF_Abilities_FluentCRM_Lists() );
+        }
+
+        $mailpoet_detector = new AVCF_MailPoet_Detector();
+        if ( $mailpoet_detector->avcf_mailpoet_is_available() ) {
+            $this->avcf_register_cluster( 'mailpoet', new AVCF_Abilities_MailPoet_Lists() );
         }
 
         // Third-party: Meta Box.
@@ -338,6 +403,13 @@ class AVCF_MCP {
         if ( $bricks_detector->avcf_bricks_is_available() ) {
             $this->avcf_register_cluster( 'bricks', new AVCF_Abilities_Bricks() );
             $this->avcf_register_cluster( 'bricks', new AVCF_Abilities_Bricks_Pro() );
+        }
+
+        // Third-party: Avada (theme options).
+        $avada_detector = new AVCF_Avada_Detector();
+        if ( $avada_detector->avcf_avada_is_available() ) {
+            $this->avcf_register_cluster( 'avada', new AVCF_Abilities_Avada() );
+            $this->avcf_register_cluster( 'avada', new AVCF_Abilities_Fusion() );
         }
 
         // Third-party: Divi (Wave 4 builder).

@@ -40,6 +40,7 @@ class AVCF_Abilities_WPForms extends AVCF_Abilities_Base {
         $this->register_export_entries();
         $this->register_mark_entry_spam();
         $this->register_update_notifications();
+        $this->register_test_submit();
         $this->register_duplicate_form();
     }
 
@@ -347,4 +348,112 @@ class AVCF_Abilities_WPForms extends AVCF_Abilities_Base {
 
     /** public wrapper so closures can emit the Lite note */
     public function lite_block_public() { return $this->lite_block(); }
+
+    /* ---------------------------- test-submit -------------------------- */
+
+    private function register_test_submit() {
+        $self = $this;
+        wp_register_ability( 'atarim/wpforms-test-submit', [
+            'label' => 'Test-Submit WPForms Form', 'category' => 'atarim',
+            'description' => 'Submit a WPForms form end to end in test mode: real validation and real notification building, but no email reaches the site\'s recipients. mail:"suppress" (default) intercepts every email and returns its original recipients and subject; mail:"redirect" sends them only to redirect_to with a "[Test]" subject. Provider integrations, addons and other callbacks on the submission hooks are detached unless allow_integrations:true, and listed. CAPTCHA and anti-spam checks are skipped; redirect confirmations are not followed. On Pro the stored entry is deleted afterwards unless keep_entry:true (Lite stores none). fields are keyed by WPForms field id from atarim/wpforms-get-form (name fields with first/last take {"first":..,"last":..}; checkboxes take an array). Refuses payment forms.',
+            'input_schema' => [ 'type' => 'object', 'properties' => [ 'form_id' => [ 'type' => 'integer', 'minimum' => 1 ] ] + AVCF_Form_Test_Submit::input_properties(), 'required' => [ 'form_id', 'fields' ], 'additionalProperties' => false ],
+            'output_schema'=> AVCF_Form_Test_Submit::output_schema(),
+            'execute_callback' => function( $input = [] ) use ( $self ) { return $self->test_submit( $input ); },
+            'permission_callback' => function() use ( $self ) { return $self->can_edit_forms(); },
+            'meta' => $this->write_meta( false ),
+        ] );
+    }
+
+    public function test_submit( $input ) {
+        $form_id = (int) $input['form_id'];
+        $post    = get_post( $form_id );
+        if ( ! $post || 'wpforms' !== $post->post_type ) { return [ 'success' => false, 'message' => 'Form not found.' ]; }
+        if ( 'publish' !== $post->post_status ) { return [ 'success' => false, 'message' => 'Form is not published, so WPForms will not accept submissions to it.' ]; }
+
+        $form_data = (array) wpforms_decode( $post->post_content );
+        if ( function_exists( 'wpforms_has_payment' ) && wpforms_has_payment( 'form', $form_data ) ) { return [ 'success' => false, 'message' => 'This form takes a payment; payment forms cannot be test-submitted.' ]; }
+
+        $process = wpforms()->obj( 'process' );
+        if ( ! $process || ! method_exists( $process, 'process' ) ) { return [ 'success' => false, 'message' => 'WPForms submission handler unavailable.' ]; }
+
+        $guard = AVCF_Form_Test_Submit::from_input( $input );
+        if ( is_string( $guard ) ) { return [ 'success' => false, 'message' => $guard ]; }
+
+        $keep_entry = ! empty( $input['keep_entry'] );
+        $allow      = ! empty( $input['allow_integrations'] );
+        $classify   = function( $cb, $hook ) {
+            return 'wpforms_process_entry_save' === $hook ? AVCF_Form_Test_Submit::KEEP : AVCF_Form_Test_Submit::INTEGRATION;
+        };
+        $hooks = [ 'wpforms_process_entry_save', 'wpforms_process_entry_saved', 'wpforms_process_complete', "wpforms_process_complete_{$form_id}" ];
+
+        $filters = $this->test_submit_filters( $guard->plugin_should_skip_mail() );
+        foreach ( $filters as $f ) { add_filter( $f[0], $f[1], PHP_INT_MAX, 99 ); }
+
+        $entry = [
+            'id'     => $form_id,
+            'fields' => (array) ( $input['fields'] ?? [] ),
+            'nonce'  => wp_create_nonce( "wpforms::form_{$form_id}" ),
+            'token'  => wpforms()->obj( 'token' ) ? wpforms()->obj( 'token' )->get( true, $form_data ) : '',
+        ];
+        $process->entry_id = 0;
+
+        try {
+            $run = $guard->run( function() use ( $process, $entry ) { $process->process( $entry ); }, $hooks, $classify, $allow );
+        } finally {
+            foreach ( $filters as $f ) { remove_filter( $f[0], $f[1], PHP_INT_MAX ); }
+        }
+
+        $errors   = $this->flatten_errors( isset( $process->errors[ $form_id ] ) ? (array) $process->errors[ $form_id ] : [] );
+        $entry_id = (int) $process->entry_id;
+        $deleted  = $entry_id && ! $keep_entry && $this->is_pro() && (bool) wpforms()->entry->delete( $entry_id );
+        $spam     = (string) $process->spam_reason;
+        $ok       = empty( $errors ) && '' === $spam;
+
+        return [
+            'success'          => $ok,
+            'status'           => $ok ? 'submitted' : ( '' !== $spam ? 'spam' : 'validation_failed' ),
+            'errors'           => (object) $errors,
+            'intercepted_mail' => $guard->mails(),
+            'entry_id'         => $entry_id,
+            'entry_deleted'    => $deleted,
+        ] + $guard->integration_keys( $run['integrations'], $allow ) + [
+            'message' => $ok
+                ? 'Test submission accepted. ' . $guard->mail_summary() . ' ' . $this->entry_summary( $entry_id, $deleted, $keep_entry )
+                : ( '' !== $spam ? sprintf( 'WPForms marked the submission as spam (%s).', $spam ) : 'Submission not accepted; see errors.' ),
+        ];
+    }
+
+    private function test_submit_filters( $skip_mail ) {
+        $filters = [
+            [ 'wpforms_process_before_form_data', function( $data ) { if ( is_array( $data ) ) { unset( $data['settings']['ajax_submit'] ); } return $data; } ],
+            [ 'wpforms_process_bypass_captcha', '__return_true' ],
+            [ 'wpforms_process_anti_spam_honeypot_bypass', '__return_true' ],
+            [ 'wpforms_process_anti_spam_direct_post_bypass', '__return_true' ],
+            [ 'wpforms_process_antispam', '__return_true' ],
+            [ 'wpforms_process_time_limit_check_bypass', '__return_true' ],
+            [ 'wpforms_process_entry_confirmation_redirect_confirmations', function( $confirmations ) {
+                foreach ( (array) $confirmations as $id => $c ) {
+                    $confirmations[ $id ]['type']    = 'message';
+                    $confirmations[ $id ]['message'] = isset( $c['message'] ) ? $c['message'] : '';
+                }
+                return $confirmations;
+            } ],
+        ];
+        if ( $skip_mail ) { $filters[] = [ 'wpforms_entry_email', '__return_false' ]; }
+        return $filters;
+    }
+
+    private function flatten_errors( array $errors ) {
+        $out = [];
+        foreach ( $errors as $key => $err ) {
+            $out[ (string) $key ] = is_array( $err ) ? implode( ' ', array_map( 'strval', array_filter( $err, 'is_scalar' ) ) ) : wp_strip_all_tags( (string) $err );
+        }
+        return array_filter( $out, 'strlen' );
+    }
+
+    private function entry_summary( $entry_id, $deleted, $keep_entry ) {
+        if ( ! $entry_id ) { return 'No entry stored.'; }
+        if ( $deleted ) { return sprintf( 'Entry %d deleted.', $entry_id ); }
+        return $keep_entry ? sprintf( 'Entry %d kept.', $entry_id ) : sprintf( 'Entry %d could not be deleted.', $entry_id );
+    }
 }

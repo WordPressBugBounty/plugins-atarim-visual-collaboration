@@ -47,6 +47,8 @@ require_once( AVCF_PLUGIN_DIR . 'third-party/page-builder/elementor/class-avcf-e
 
 // ShortPixel image optimizer — detector loads eagerly.
 require_once( AVCF_PLUGIN_DIR . 'third-party/image-optimizer/shortpixel/class-avcf-shortpixel-detector.php' );
+require_once( AVCF_PLUGIN_DIR . 'third-party/security/wordfence/class-avcf-wordfence-detector.php' );
+require_once( AVCF_PLUGIN_DIR . 'third-party/security/imunify/class-avcf-imunify-detector.php' );
 
 // EWWW image optimizer — detector loads eagerly.
 require_once( AVCF_PLUGIN_DIR . 'third-party/image-optimizer/ewww/class-avcf-ewww-detector.php' );
@@ -65,8 +67,13 @@ require_once( AVCF_PLUGIN_DIR . 'third-party/content-model/metabox/class-avcf-me
 require_once( AVCF_PLUGIN_DIR . 'third-party/content-model/jetengine/class-avcf-jetengine-detector.php' );
 require_once( AVCF_PLUGIN_DIR . 'third-party/content-model/pods/class-avcf-pods-detector.php' );
 require_once( AVCF_PLUGIN_DIR . 'third-party/content-model/acpt/class-avcf-acpt-detector.php' );
+
+// Email marketing: mailing list health (FluentCRM, MailPoet).
+require_once( AVCF_PLUGIN_DIR . 'third-party/email-marketing/fluentcrm/class-avcf-fluentcrm-detector.php' );
+require_once( AVCF_PLUGIN_DIR . 'third-party/email-marketing/mailpoet/class-avcf-mailpoet-detector.php' );
 require_once( AVCF_PLUGIN_DIR . 'third-party/content-model/ase/class-avcf-ase-detector.php' );
 require_once( AVCF_PLUGIN_DIR . 'third-party/page-builder/bricks/class-avcf-bricks-detector.php' );
+require_once( AVCF_PLUGIN_DIR . 'third-party/page-builder/avada/class-avcf-avada-detector.php' );
 require_once( AVCF_PLUGIN_DIR . 'third-party/page-builder/divi/class-avcf-divi-detector.php' );
 require_once( AVCF_PLUGIN_DIR . 'third-party/page-builder/wpbakery/class-avcf-wpbakery-detector.php' );
 require_once( AVCF_PLUGIN_DIR . 'third-party/page-builder/breakdance/class-avcf-breakdance-detector.php' );
@@ -133,11 +140,15 @@ if ( function_exists('wp_get_abilities') && class_exists('\WP\MCP\Core\McpAdapte
     require_once( AVCF_PLUGIN_DIR . 'doit/abilities/class-avcf-abilities-patterns.php' );
     require_once( AVCF_PLUGIN_DIR . 'doit/abilities/class-avcf-abilities-block-navigation.php' );
     require_once( AVCF_PLUGIN_DIR . 'doit/abilities/class-avcf-abilities-cache.php' );
+    require_once( AVCF_PLUGIN_DIR . 'doit/abilities/class-avcf-abilities-page-cache.php' );
+    require_once( AVCF_PLUGIN_DIR . 'doit/abilities/class-avcf-abilities-comments.php' );
     require_once( AVCF_PLUGIN_DIR . 'doit/abilities/class-avcf-abilities-batch.php' );
 
     // Forms cluster — unified surface over WPForms / Gravity / Forminator /
     // Ninja / Fluent / Formidable / CF7. Load order matters: interface →
     // abstract → per-plugin detectors+adapters → registry → orchestrator.
+    // Forms: shared test-submit guard used by the *-test-submit abilities.
+    require_once( AVCF_PLUGIN_DIR . 'third-party/forms/class-avcf-form-test-submit.php' );
     // Forms: Gravity Forms (standalone cluster).
     require_once( AVCF_PLUGIN_DIR . 'third-party/forms/gravity-forms/class-avcf-gravity-helpers.php' );
     require_once( AVCF_PLUGIN_DIR . 'third-party/forms/gravity-forms/class-avcf-abilities-gravity.php' );
@@ -174,6 +185,7 @@ if ( function_exists('wp_get_abilities') && class_exists('\WP\MCP\Core\McpAdapte
     // Third-party ability categories.
     require_once( AVCF_PLUGIN_DIR . 'third-party/ecommerce/woocommerce/class-avcf-wc-abilities.php' );
     require_once( AVCF_PLUGIN_DIR . 'third-party/wp-activity-log/class-avcf-wpal-abilities.php' );
+    require_once( AVCF_PLUGIN_DIR . 'third-party/wp-activity-log/class-avcf-wpal-events.php' );
 
     // ACF ability classes — extend AVCF_Abilities_Base, must load AFTER the base.
     require_once( AVCF_PLUGIN_DIR . 'third-party/content-model/acf/class-avcf-acf-helpers.php' );
@@ -190,8 +202,13 @@ if ( function_exists('wp_get_abilities') && class_exists('\WP\MCP\Core\McpAdapte
     require_once( AVCF_PLUGIN_DIR . 'third-party/page-builder/elementor/class-avcf-elementor-helpers.php' );
     require_once( AVCF_PLUGIN_DIR . 'third-party/page-builder/elementor/class-avcf-abilities-elementor.php' );
     require_once( AVCF_PLUGIN_DIR . 'third-party/page-builder/elementor/class-avcf-abilities-elementor-pro.php' );
+    require_once( AVCF_PLUGIN_DIR . 'third-party/page-builder/avada/class-avcf-abilities-avada.php' );
+    require_once( AVCF_PLUGIN_DIR . 'third-party/page-builder/avada/class-avcf-fusion-parser.php' );
+    require_once( AVCF_PLUGIN_DIR . 'third-party/page-builder/avada/class-avcf-abilities-fusion.php' );
     require_once( AVCF_PLUGIN_DIR . 'third-party/image-optimizer/shortpixel/class-avcf-shortpixel-helpers.php' );
     require_once( AVCF_PLUGIN_DIR . 'third-party/image-optimizer/shortpixel/class-avcf-abilities-shortpixel.php' );
+    require_once( AVCF_PLUGIN_DIR . 'third-party/security/wordfence/class-avcf-abilities-wordfence.php' );
+    require_once( AVCF_PLUGIN_DIR . 'third-party/security/imunify/class-avcf-abilities-imunify.php' );
     require_once( AVCF_PLUGIN_DIR . 'third-party/image-optimizer/ewww/class-avcf-ewww-helpers.php' );
     require_once( AVCF_PLUGIN_DIR . 'third-party/image-optimizer/ewww/class-avcf-abilities-ewww.php' );
     require_once( AVCF_PLUGIN_DIR . 'third-party/image-optimizer/resmushit/class-avcf-resmushit-helpers.php' );
@@ -210,6 +227,9 @@ if ( function_exists('wp_get_abilities') && class_exists('\WP\MCP\Core\McpAdapte
     require_once( AVCF_PLUGIN_DIR . 'third-party/content-model/pods/class-avcf-abilities-pods.php' );
     require_once( AVCF_PLUGIN_DIR . 'third-party/content-model/acpt/class-avcf-acpt-helpers.php' );
     require_once( AVCF_PLUGIN_DIR . 'third-party/content-model/acpt/class-avcf-abilities-acpt.php' );
+    require_once( AVCF_PLUGIN_DIR . 'third-party/email-marketing/class-avcf-abilities-email-list.php' );
+    require_once( AVCF_PLUGIN_DIR . 'third-party/email-marketing/fluentcrm/class-avcf-abilities-fluentcrm-lists.php' );
+    require_once( AVCF_PLUGIN_DIR . 'third-party/email-marketing/mailpoet/class-avcf-abilities-mailpoet-lists.php' );
     require_once( AVCF_PLUGIN_DIR . 'third-party/content-model/ase/class-avcf-ase-helpers.php' );
     require_once( AVCF_PLUGIN_DIR . 'third-party/content-model/ase/class-avcf-abilities-ase.php' );
     require_once( AVCF_PLUGIN_DIR . 'third-party/page-builder/bricks/class-avcf-bricks-helpers.php' );

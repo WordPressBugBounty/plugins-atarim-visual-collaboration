@@ -1,8 +1,8 @@
 <?php
 /*
- * Plugin Name: Atarim - AI Agency for WordPress: Edit Pages, Fix Code, Update Plugins, SEO & Client Feedback
- * Description: Give your AI full access to WordPress. It edits pages, fixes code, updates plugins and runs SEO work, with a backup and your approval first.
- * Version: 5.1.9
+ * Plugin Name: Atarim - AI Agency & MCP Server for WordPress: Edit Pages, Fix Code, Update Plugins, SEO & Client Feedback
+ * Description: Atarim turns WordPress into an MCP (Model Context Protocol) server, so your AI agent can edit pages, fix code, update plugins and run SEO — with a backup and your approval first.
+ * Version: 5.2.0
  * Requires at least: 6.0
  * Requires PHP: 7.4
  * Author: Atarim
@@ -40,6 +40,11 @@ if(is_admin()) {
     require_once(AVCF_PLUGIN_DIR . 'admin/class-user-meta.php');
     require_once(AVCF_PLUGIN_DIR . 'admin/class-avcf-upgrade-notice.php');
     new AVCF_Upgrade_Notice();
+}
+
+if (defined('WP_CLI') && WP_CLI) {
+    require_once(AVCF_PLUGIN_DIR . 'admin/class-avcf-connect.php');
+    require_once(AVCF_PLUGIN_DIR . 'includes/class-avcf-cli.php');
 }
 
 // Load text domain for translations

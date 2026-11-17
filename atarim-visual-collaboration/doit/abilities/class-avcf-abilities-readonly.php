@@ -35,6 +35,8 @@ class AVCF_Abilities_ReadOnly {
         $this->register_read_file();
         $this->register_list_files();
         $this->register_run_select_query();
+        $this->register_read_error_log();
+        $this->register_read_redirects();
     }
 
     /* --------------------------------------------------------------------- */
@@ -252,6 +254,306 @@ class AVCF_Abilities_ReadOnly {
 
     /* --------------------------------------------------------------------- */
     /* Helpers                                                               */
+    /** Most bytes read from the end of an error log. */
+    const MAX_LOG_TAIL_BYTES = 262144; // 256 KB
+
+    /** Most log lines returned. */
+    const MAX_LOG_LINES = 500;
+
+    private function register_read_error_log() {
+        $self = $this;
+        wp_register_ability( 'atarim/read-error-log', [
+            'label'        => 'Read Error Log',
+            'description'  => 'Find the site\'s PHP error log and return its newest lines. Says whether WordPress debug logging is on (WP_DEBUG, WP_DEBUG_LOG), where the log is (WP_DEBUG_LOG path, wp-content/debug.log, or PHP\'s error_log setting), its size and when it last changed. Pass `lines` for how many of the newest lines to return (default 100, at most 500) and `contains` to keep only lines with that text, e.g. "Fatal" or a plugin folder name. Reads only the end of a large log. Read-only; it never turns logging on.',
+            'category'     => 'atarim',
+            'input_schema' => [
+                'type'       => 'object',
+                'properties' => [
+                    'lines'    => [ 'type' => 'integer', 'minimum' => 1, 'maximum' => self::MAX_LOG_LINES, 'default' => 100 ],
+                    'contains' => [ 'type' => 'string', 'description' => 'Keep only lines containing this text (case-insensitive).' ],
+                ],
+                'additionalProperties' => false,
+            ],
+            'output_schema' => [
+                'type'       => 'object',
+                'properties' => [
+                    'success'       => [ 'type' => 'boolean' ],
+                    'wp_debug'      => [ 'type' => 'boolean' ],
+                    'wp_debug_log'  => [ 'type' => 'boolean' ],
+                    'path'          => [ 'type' => 'string' ],
+                    'candidates'    => [ 'type' => 'array', 'items' => [ 'type' => 'string' ] ],
+                    'bytes'         => [ 'type' => 'integer' ],
+                    'modified'      => [ 'type' => 'string' ],
+                    'lines'         => [ 'type' => 'array', 'items' => [ 'type' => 'string' ] ],
+                    'partial'       => [ 'type' => 'boolean' ],
+                    'message'       => [ 'type' => 'string' ],
+                ],
+                'required' => [ 'success', 'message' ],
+            ],
+            'execute_callback' => function( $input = [] ) use ( $self ) {
+                return $self->read_error_log(
+                    isset( $input['lines'] ) ? (int) $input['lines'] : 100,
+                    isset( $input['contains'] ) ? (string) $input['contains'] : ''
+                );
+            },
+            'permission_callback' => function() { return current_user_can( 'manage_options' ); },
+            'meta' => $self->ro_meta(),
+        ] );
+    }
+
+    /**
+     * Where an error log can be: the path WP_DEBUG_LOG names, wp-content/debug.log,
+     * then PHP's own error_log setting. The first readable file wins.
+     */
+    public function error_log_candidates() {
+        $paths = [];
+        if ( defined( 'WP_DEBUG_LOG' ) && is_string( WP_DEBUG_LOG ) && WP_DEBUG_LOG !== '' ) {
+            $paths[] = WP_DEBUG_LOG;
+        }
+        $paths[] = WP_CONTENT_DIR . '/debug.log';
+        $ini = ini_get( 'error_log' );
+        if ( is_string( $ini ) && $ini !== '' && $ini !== 'syslog' ) {
+            $paths[] = $ini;
+        }
+        return array_values( array_unique( $paths ) );
+    }
+
+    public function read_error_log( $lines, $contains ) {
+        $lines      = max( 1, min( self::MAX_LOG_LINES, (int) $lines ) );
+        $candidates = $this->error_log_candidates();
+        $status     = [
+            'wp_debug'     => defined( 'WP_DEBUG' ) && WP_DEBUG,
+            'wp_debug_log' => defined( 'WP_DEBUG_LOG' ) && (bool) WP_DEBUG_LOG,
+            'candidates'   => $candidates,
+        ];
+
+        $path = null;
+        foreach ( $candidates as $candidate ) {
+            if ( is_file( $candidate ) && is_readable( $candidate ) ) {
+                $path = $candidate;
+                break;
+            }
+        }
+
+        if ( null === $path ) {
+            return $status + [
+                'success' => true,
+                'lines'   => [],
+                'message' => $status['wp_debug_log']
+                    ? 'Debug logging is on but no log file exists yet: nothing has been logged, or the server writes it elsewhere.'
+                    : 'No readable error log was found and WP_DEBUG_LOG is off. Logging has to be switched on in wp-config.php before errors are kept.',
+            ];
+        }
+
+        $bytes  = (int) filesize( $path );
+        $handle = fopen( $path, 'rb' );
+        if ( false === $handle ) {
+            return $status + [ 'success' => false, 'path' => $path, 'message' => 'The error log exists but could not be opened.' ];
+        }
+        $start = max( 0, $bytes - self::MAX_LOG_TAIL_BYTES );
+        fseek( $handle, $start );
+        $tail = (string) stream_get_contents( $handle );
+        fclose( $handle );
+
+        $rows = preg_split( '/\r\n|\n|\r/', $tail );
+        if ( $start > 0 ) {
+            array_shift( $rows );
+        }
+        $rows = array_values( array_filter( $rows, function( $row ) use ( $contains ) {
+            return trim( $row ) !== '' && ( $contains === '' || stripos( $row, $contains ) !== false );
+        } ) );
+        $rows = array_slice( $rows, -$lines );
+
+        return $status + [
+            'success'  => true,
+            'path'     => $path,
+            'bytes'    => $bytes,
+            'modified' => gmdate( 'c', (int) filemtime( $path ) ),
+            'lines'    => array_map( function( $row ) { return mb_substr( $row, 0, 2000 ); }, $rows ),
+            'partial'  => $start > 0,
+            'message'  => sprintf( 'Returned the newest %d line(s)%s from %s.', count( $rows ), $contains === '' ? '' : ' containing "' . $contains . '"', $path ),
+        ];
+    }
+
+    /** Most redirect rules returned. */
+    const MAX_REDIRECTS = 500;
+
+    private function register_read_redirects() {
+        $self = $this;
+        wp_register_ability( 'atarim/read-redirects', [
+            'label'        => 'Read Redirects',
+            'description'  => 'List the site\'s redirect rules in one place: Redirect, RedirectMatch and RewriteRule [R] lines in .htaccess, and the rules of the Redirection, Rank Math, Yoast SEO Premium and Simple 301 Redirects plugins. Each rule gives its source, from, to, status code and whether `from` is a regex. Pass `contains` to keep only rules whose from or to includes that text, e.g. a path being traced. Rules set in nginx, at the host or at a CDN (Cloudflare page rules) are not visible here, and `server` names the web server: on nginx, .htaccess rules do not run. Read-only.',
+            'category'     => 'atarim',
+            'input_schema' => [
+                'type'       => 'object',
+                'properties' => [
+                    'contains' => [ 'type' => 'string', 'description' => 'Keep only rules whose from or to contains this text (case-insensitive).' ],
+                ],
+                'additionalProperties' => false,
+            ],
+            'output_schema' => [
+                'type'       => 'object',
+                'properties' => [
+                    'success' => [ 'type' => 'boolean' ],
+                    'server'  => [ 'type' => 'string' ],
+                    'sources' => [ 'type' => 'object' ],
+                    'rules'   => [ 'type' => 'array', 'items' => [ 'type' => 'object' ] ],
+                    'partial' => [ 'type' => 'boolean' ],
+                    'message' => [ 'type' => 'string' ],
+                ],
+                'required' => [ 'success', 'message' ],
+            ],
+            'execute_callback' => function( $input = [] ) use ( $self ) {
+                return $self->read_redirects( isset( $input['contains'] ) ? (string) $input['contains'] : '' );
+            },
+            'permission_callback' => function() { return current_user_can( 'manage_options' ); },
+            'meta' => $self->ro_meta(),
+        ] );
+    }
+
+    public function read_redirects( $contains ) {
+        $found = [
+            'htaccess'    => $this->htaccess_redirects(),
+            'redirection' => $this->redirection_plugin_redirects(),
+            'rank_math'   => $this->rank_math_redirects(),
+            'yoast'       => $this->yoast_redirects(),
+            'simple_301'  => $this->simple_301_redirects(),
+        ];
+
+        $sources = [];
+        $rules   = [];
+        foreach ( $found as $source => $list ) {
+            if ( null === $list ) {
+                continue;
+            }
+            $sources[ $source ] = count( $list );
+            foreach ( $list as $rule ) {
+                if ( $contains === '' || stripos( $rule['from'] . ' ' . $rule['to'], $contains ) !== false ) {
+                    $rules[] = [ 'source' => $source ] + $rule;
+                }
+            }
+        }
+
+        $server = isset( $_SERVER['SERVER_SOFTWARE'] ) ? sanitize_text_field( wp_unslash( $_SERVER['SERVER_SOFTWARE'] ) ) : '';
+
+        return [
+            'success' => true,
+            'server'  => $server,
+            'sources' => (object) $sources,
+            'rules'   => array_slice( $rules, 0, self::MAX_REDIRECTS ),
+            'partial' => count( $rules ) > self::MAX_REDIRECTS,
+            'message' => sprintf(
+                'Found %d rule(s)%s across %s. Rules in nginx, the host or a CDN are not visible here.',
+                count( $rules ),
+                $contains === '' ? '' : ' matching "' . $contains . '"',
+                $sources === [] ? 'no redirect source' : implode( ', ', array_keys( $sources ) )
+            ),
+        ];
+    }
+
+    /** Redirect lines in the .htaccess file at the site root, or null when there is none. */
+    private function htaccess_redirects() {
+        $path = ABSPATH . '.htaccess';
+        if ( ! is_file( $path ) || ! is_readable( $path ) ) {
+            return null;
+        }
+        $rules = [];
+        foreach ( preg_split( '/\r\n|\n|\r/', (string) file_get_contents( $path ) ) as $line ) {
+            $rule = $this->htaccess_rule( trim( $line ) );
+            if ( null !== $rule ) {
+                $rules[] = $rule;
+            }
+        }
+        return $rules;
+    }
+
+    private function htaccess_rule( $line ) {
+        if ( preg_match( '/^Redirect(Match)?\s+(?:(\d{3}|permanent|temp|seeother|gone)\s+)?(\S+)(?:\s+(\S+))?/i', $line, $m ) ) {
+            $codes = [ 'permanent' => 301, 'temp' => 302, 'seeother' => 303, 'gone' => 410 ];
+            $code  = isset( $m[2] ) && $m[2] !== '' ? ( $codes[ strtolower( $m[2] ) ] ?? (int) $m[2] ) : 302;
+            return [ 'from' => $m[3], 'to' => $m[4] ?? '', 'status' => $code, 'regex' => ! empty( $m[1] ) ];
+        }
+        if ( preg_match( '/^RewriteRule\s+(\S+)\s+(\S+)\s+\[([^\]]*\bR(?:=(\d{3}))?\b[^\]]*)\]/i', $line, $m ) ) {
+            return [ 'from' => $m[1], 'to' => $m[2], 'status' => isset( $m[4] ) && $m[4] !== '' ? (int) $m[4] : 302, 'regex' => true ];
+        }
+        return null;
+    }
+
+    /** Enabled rules of the Redirection plugin, or null when it is not installed. */
+    private function redirection_plugin_redirects() {
+        global $wpdb;
+        $table = $wpdb->prefix . 'redirection_items';
+        if ( ! $this->table_exists( $table ) ) {
+            return null;
+        }
+        $rows = $wpdb->get_results( "SELECT url, action_data, action_code, regex FROM `{$table}` WHERE status = 'enabled' ORDER BY position LIMIT " . self::MAX_REDIRECTS, ARRAY_A ); // phpcs:ignore
+        return array_map( function( $row ) {
+            $target = maybe_unserialize( $row['action_data'] );
+            return [
+                'from'   => (string) $row['url'],
+                'to'     => is_array( $target ) ? (string) ( $target['url'] ?? $target['url_from'] ?? '' ) : (string) $target,
+                'status' => (int) $row['action_code'],
+                'regex'  => (bool) $row['regex'],
+            ];
+        }, (array) $rows );
+    }
+
+    /** Active Rank Math redirections, or null when Rank Math's redirect module has no table. */
+    private function rank_math_redirects() {
+        global $wpdb;
+        $table = $wpdb->prefix . 'rank_math_redirections';
+        if ( ! $this->table_exists( $table ) ) {
+            return null;
+        }
+        $rows  = $wpdb->get_results( "SELECT sources, url_to, header_code FROM `{$table}` WHERE status = 'active' LIMIT " . self::MAX_REDIRECTS, ARRAY_A ); // phpcs:ignore
+        $rules = [];
+        foreach ( (array) $rows as $row ) {
+            foreach ( (array) maybe_unserialize( $row['sources'] ) as $source ) {
+                $rules[] = [
+                    'from'   => (string) ( $source['pattern'] ?? '' ),
+                    'to'     => (string) $row['url_to'],
+                    'status' => (int) $row['header_code'],
+                    'regex'  => ( $source['comparison'] ?? '' ) === 'regex',
+                ];
+            }
+        }
+        return $rules;
+    }
+
+    /** Yoast SEO Premium redirects, or null when there are none stored. */
+    private function yoast_redirects() {
+        $stored = get_option( 'wpseo-premium-redirects-base', null );
+        if ( ! is_array( $stored ) ) {
+            return null;
+        }
+        return array_values( array_map( function( $row ) {
+            return [
+                'from'   => (string) ( $row['origin'] ?? '' ),
+                'to'     => (string) ( $row['url'] ?? '' ),
+                'status' => (int) ( $row['type'] ?? 301 ),
+                'regex'  => ( $row['format'] ?? '' ) === 'regex',
+            ];
+        }, $stored ) );
+    }
+
+    /** Simple 301 Redirects rules, or null when the plugin has stored none. */
+    private function simple_301_redirects() {
+        $stored = get_option( '301_redirects', null );
+        if ( ! is_array( $stored ) ) {
+            return null;
+        }
+        $rules = [];
+        foreach ( $stored as $from => $to ) {
+            $rules[] = [ 'from' => (string) $from, 'to' => (string) $to, 'status' => 301, 'regex' => strpos( (string) $from, '*' ) !== false ];
+        }
+        return $rules;
+    }
+
+    private function table_exists( $table ) {
+        global $wpdb;
+        return $wpdb->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', $wpdb->esc_like( $table ) ) ) === $table;
+    }
+
     /* --------------------------------------------------------------------- */
 
     /** Read-only ability meta. */

@@ -250,6 +250,20 @@ function atarim_stamp_block_ids_on_save($data, $postarr) {
     $content = wp_unslash($data['post_content']);
     if ( ! AVCF_Gutenberg_Helpers::is_block_based($content) ) return $data;
 
+    // Only stamp NATIVE Gutenberg content. Page builders that store their own
+    // WordPress blocks (Divi 5 uses wp:divi/* blocks) also match is_block_based(),
+    // but their content is owned by the builder: re-stamping and round-tripping it
+    // here rewrites what the builder just saved and trips its own save-verification
+    // (Divi 5 returns "changed in another editor"). Skip when this post belongs to
+    // a builder, or when the content carries a non-Gutenberg vendor block.
+    $post_id = isset($postarr['ID']) ? (int) $postarr['ID'] : 0;
+    if ( $post_id && function_exists('atarim_detect_page_builder') && atarim_detect_page_builder($post_id) !== 'block' ) {
+        return $data;
+    }
+    if ( preg_match('/<!--\s*wp:(divi|et|elementor|bricks|fl)\//i', $content) ) {
+        return $data;
+    }
+
     $blocks  = AVCF_Gutenberg_Helpers::parse_raw($content);
     $blocks  = atarim_dedupe_block_ids(AVCF_Gutenberg_Helpers::raw_stamp_ids($blocks));
     $stamped = AVCF_Gutenberg_Helpers::serialize_raw($blocks);
@@ -405,7 +419,7 @@ function atarim_inject_block_identity(string $block_content, array $block): stri
 
     if (class_exists('WP_HTML_Tag_Processor')) {
         $tags = new WP_HTML_Tag_Processor($block_content);
-        if ($tags->next_tag()) {
+        if (atarim_next_visible_tag($tags)) {
             $tags->set_attribute('data-atarim-block-name', $block_name);
             $tags->set_attribute('data-atarim-anchor-index', (string) $anchor_index);
             if ($block_id !== '') {
@@ -426,12 +440,30 @@ function atarim_inject_block_identity(string $block_content, array $block): stri
         $attrs .= sprintf(' data-atarim-block-id="%s"', esc_attr($block_id));
     }
 
+    // Skip a leading <style> or <script>, as the tag processor path does.
     return preg_replace(
-        '/^(\s*<[a-zA-Z][a-zA-Z0-9]*)\b/',
+        '/^((?:\s*<(style|script|link|meta|noscript|template)\b[^>]*>(?:.*?<\/\2>)?)*\s*<(?!\/)(?!(?:style|script|link|meta|noscript|template)\b)[a-zA-Z][a-zA-Z0-9]*)\b/is',
         '$1' . $attrs,
         $block_content,
         1
     );
+}
+
+/**
+ * Moves to the first tag a reader can see. A Custom HTML block often opens
+ * with a <style> or <script>, and a marker there is on no ancestor of the
+ * element a task points at, so Do It could not find the block.
+ */
+function atarim_next_visible_tag(WP_HTML_Tag_Processor $tags): bool {
+    $hidden = ['STYLE', 'SCRIPT', 'LINK', 'META', 'NOSCRIPT', 'TEMPLATE'];
+
+    while ($tags->next_tag()) {
+        if (!in_array($tags->get_tag(), $hidden, true)) {
+            return true;
+        }
+    }
+
+    return false;
 }
 
 /* ===========================
@@ -1362,16 +1394,29 @@ function atarim_inline_save_handler(WP_REST_Request $request) {
     if ($page_builder === 'elementor') {
         $widget_id = sanitize_text_field((string) $request->get_param('widgetId'));
         $widget = $request->get_param('content');
+        $element_html = (string) $request->get_param('elementHtml');
 
         if (!$widget_id) return new WP_REST_Response(['status'=>false,'message'=>'Missing widgetId.'], 400);
-        if (!is_array($widget)) return new WP_REST_Response(['status'=>false,'message'=>'Elementor content must be a JSON object.'], 400);
+
+        $elementor_data = atarim_elementor_get_document_data_array($post_id);
+        if (!is_array($elementor_data)) return new WP_REST_Response(['status'=>false,'message'=>'No valid _elementor_data found.'], 404);
+
+        // elementHtml carries just the edited element; splice it into the
+        // widget's own settings here so the caller does not need the widget JSON.
+        if (!is_array($widget) && trim($element_html) !== '') {
+            $stored_widget = atarim_elementor_find_element_by_id($elementor_data, $widget_id);
+            if ($stored_widget === null) return new WP_REST_Response(['status'=>false,'message'=>'Widget not found; nothing saved.'], 404);
+
+            $spliced = atarim_elementor_splice_element_html($stored_widget, $element_html, (string) $request->get_param('snippet'));
+            if (!$spliced['ok']) return new WP_REST_Response(['status'=>false,'message'=>$spliced['message']], 400);
+            $widget = $spliced['widget'];
+        }
+
+        if (!is_array($widget)) return new WP_REST_Response(['status'=>false,'message'=>'Elementor content must be a JSON object, or send elementHtml.'], 400);
 
         if (empty($widget['id']) || (string)$widget['id'] !== (string)$widget_id) {
             return new WP_REST_Response(['status'=>false,'message'=>'content.id must match widgetId.'], 400);
         }
-
-        $elementor_data = atarim_elementor_get_document_data_array($post_id);
-        if (!is_array($elementor_data)) return new WP_REST_Response(['status'=>false,'message'=>'No valid _elementor_data found.'], 404);
 
         $replaced = false;
         $updated_data = atarim_elementor_replace_element_by_id($elementor_data, $widget_id, $widget, $replaced);
@@ -1574,6 +1619,141 @@ function atarim_elementor_get_document_data_array(int $post_id): ?array {
     }
 
     return is_array($raw) ? $raw : null;
+}
+
+/**
+ * Write an edited element back into the Elementor widget that renders it.
+ *
+ * The widget is found by id, but the element is one piece of its output, so the
+ * setting that holds it is found by the snippet (the start of the element's text
+ * captured with the task). A setting that is just that element is replaced whole,
+ * an element inside longer HTML is swapped in place, and a plain-text setting
+ * (a heading title, a button label) takes the new element's text.
+ *
+ * @return array{ok:bool, message:string, widget?:array}
+ */
+function atarim_elementor_splice_element_html(array $widget, string $element_html, string $snippet): array {
+    $needle = atarim_doit_normalise_text($snippet);
+    if ($needle === '') {
+        return ['ok' => false, 'message' => 'Missing snippet; cannot tell which part of the Elementor widget to change.'];
+    }
+
+    $new_element = atarim_doit_first_element(atarim_doit_load_fragment($element_html));
+    if ($new_element === null) {
+        return ['ok' => false, 'message' => 'elementHtml is not an HTML element.'];
+    }
+
+    $settings = isset($widget['settings']) && is_array($widget['settings']) ? $widget['settings'] : [];
+    $found = false;
+    $settings = atarim_elementor_splice_into_settings($settings, $needle, $element_html, $new_element, $found);
+
+    if (!$found) {
+        return ['ok' => false, 'message' => 'Could not find the edited text in this Elementor widget; it may have been changed since the task was created.'];
+    }
+
+    $widget['settings'] = $settings;
+
+    return ['ok' => true, 'message' => 'Spliced.', 'widget' => $widget];
+}
+
+function atarim_elementor_splice_into_settings(array $settings, string $needle, string $element_html, DOMElement $new_element, bool &$found): array {
+    foreach ($settings as $key => $value) {
+        if ($found) break;
+
+        if (is_array($value)) {
+            $settings[$key] = atarim_elementor_splice_into_settings($value, $needle, $element_html, $new_element, $found);
+            continue;
+        }
+
+        if (!is_string($value) || strpos(atarim_doit_normalise_text($value), $needle) === false) continue;
+
+        $replacement = atarim_elementor_splice_into_value($value, $needle, $element_html, $new_element);
+        if ($replacement !== null) {
+            $settings[$key] = $replacement;
+            $found = true;
+        }
+    }
+
+    return $settings;
+}
+
+function atarim_elementor_splice_into_value(string $value, string $needle, string $element_html, DOMElement $new_element): ?string {
+    $new_text = htmlspecialchars((string) $new_element->textContent, ENT_NOQUOTES, 'UTF-8');
+
+    if (wp_strip_all_tags($value) === $value) {
+        return $new_text;
+    }
+
+    $doc = atarim_doit_load_fragment($value);
+    $wrapper = $doc->getElementsByTagName('div')->item(0);
+    $target = atarim_doit_deepest_element_with_text($wrapper, strtolower($new_element->tagName), $needle);
+
+    if ($target === null) {
+        return strpos(atarim_doit_normalise_text($value), $needle) === 0 ? atarim_doit_inner_html($new_element) : null;
+    }
+
+    $first = atarim_doit_first_element($doc);
+    if ($first !== null && $first->isSameNode($target) &&trim(atarim_doit_normalise_text($wrapper->textContent)) === trim(atarim_doit_normalise_text($target->textContent))) {
+        return $element_html;
+    }
+
+    $fragment_doc = atarim_doit_load_fragment($element_html);
+    $imported = $doc->importNode(atarim_doit_first_element($fragment_doc), true);
+    $target->parentNode->replaceChild($imported, $target);
+
+    return atarim_doit_inner_html($wrapper);
+}
+
+function atarim_doit_normalise_text(string $html): string {
+    $text = html_entity_decode(wp_strip_all_tags($html), ENT_QUOTES | ENT_HTML5, 'UTF-8');
+    $text = str_replace("\xC2\xA0", ' ', $text);
+
+    return trim((string) preg_replace('/\s+/u', ' ', $text));
+}
+
+function atarim_doit_load_fragment(string $html): DOMDocument {
+    $doc = new DOMDocument();
+    $previous = libxml_use_internal_errors(true);
+    $doc->loadHTML('<?xml encoding="UTF-8"><div>' . $html . '</div>', LIBXML_HTML_NOIMPLIED | LIBXML_HTML_NODEFDTD);
+    libxml_clear_errors();
+    libxml_use_internal_errors($previous);
+
+    return $doc;
+}
+
+/**
+ * The first element inside a fragment loaded by atarim_doit_load_fragment().
+ */
+function atarim_doit_first_element(DOMDocument $doc): ?DOMElement {
+    $wrapper = $doc->getElementsByTagName('div')->item(0);
+    if ($wrapper === null) return null;
+
+    foreach ($wrapper->childNodes as $child) {
+        if ($child instanceof DOMElement) return $child;
+    }
+
+    return null;
+}
+
+function atarim_doit_deepest_element_with_text(DOMElement $root, string $tag, string $needle): ?DOMElement {
+    $match = null;
+
+    foreach ($root->getElementsByTagName($tag) as $element) {
+        if (strpos(atarim_doit_normalise_text((string) $element->textContent), $needle) !== false) {
+            $match = $element;
+        }
+    }
+
+    return $match;
+}
+
+function atarim_doit_inner_html(DOMElement $element): string {
+    $html = '';
+    foreach ($element->childNodes as $child) {
+        $html .= $element->ownerDocument->saveHTML($child);
+    }
+
+    return $html;
 }
 
 function atarim_elementor_find_element_by_id(array $nodes, string $target_id): ?array {

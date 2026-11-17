@@ -1,14 +1,14 @@
-=== Atarim - AI Agency for WordPress: Edit Pages, Fix Code, Update Plugins, SEO & Client Feedback ===
+=== Atarim - AI Agency & MCP Server for WordPress: Edit Pages, Fix Code, Update Plugins, SEO & Client Feedback ===
 Contributors: wpfeedback, pratapdungrani
-Tags: ai, agency, client feedback, automation, seo
-Stable tag: 5.1.9
+Tags: ai, mcp, agency, client feedback, automation, seo
+Stable tag: 5.2.0
 Requires at least: 6.0
 Requires PHP: 7.4
-Tested up to: 7.1.3
+Tested up to: 7.1.4
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
-Give your AI full access to WordPress. It edits pages, fixes code, updates plugins and runs SEO work, with a backup and your approval first.
+Atarim turns WordPress into an MCP (Model Context Protocol) server, so your AI agent can edit pages, fix code, update plugins and run SEO — with a backup and your approval first.
 
 == Description ==
 
@@ -299,6 +299,19 @@ A free account includes one site and 200 AI credits. The paid plan is $67 a mont
 10. A workflow template. When a page review finishes, open a task for every critical issue and post it to Slack. You see the trigger, the actions and the credit cost before it runs.
 
 == Changelog ==
+
+= 5.2.0 =
+* **Security integrations** – the assistant can now read firewall and security status from Wordfence (firewall state, blocked requests, scan results) and Imunify (bot-protection traffic), for use in care reports.
+* **Activity log details** – the assistant can now read your WP Activity Log: list recent events with who made each change and when, summarise activity over a period, and look up what each event type means.
+* **Avada theme support** – the assistant can now read and update Avada (Fusion) theme settings, and create or edit content on Avada pages.
+* **Bricks native tools** – on sites using Bricks, the assistant can turn on Bricks' own native editing tools when needed.
+* **Elementor element editing** – the assistant can now edit an element on an Elementor page by its HTML and have the change saved back into the page.
+* **More site-care tools** – added tools for moderating comments, reading the PHP error log, checking page-cache status, and reviewing mailing-list health (FluentCRM, MailPoet).
+* **Connect from the command line** – sites can now be connected to Atarim using a WP-CLI command.
+* **Fixed Divi 5 save error** – saving a page or Theme Builder template in Divi 5 no longer shows a "save failed" error while Atarim is active.
+* **Fewer false backup/save warnings** – fixed a crash some plugins caused during deactivation, and content writes that were reported as failed when WordPress had only tidied the saved content.
+* **No stray link pings on edits** – editing an already-published post no longer triggers WordPress's pingback/enclosure pass, which could overload small sites during bulk edits.
+* **Hardening** – the generic user-meta tool can no longer be used to change a user's role or capabilities.
 
 = 5.1.9 =
 * **Safer media deletion** – before deleting an image, the assistant now checks whether it is used anywhere on the site (page content, page builders, galleries or settings), not just as a featured image, so images that are still in use are no longer reported as safe to delete.

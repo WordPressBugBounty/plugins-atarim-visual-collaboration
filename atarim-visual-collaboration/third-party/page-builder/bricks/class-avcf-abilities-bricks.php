@@ -43,9 +43,149 @@ class AVCF_Abilities_Bricks extends AVCF_Abilities_Base {
         $this->register_patch_elements();
         $this->register_remove_content();
         $this->register_settings();
+        $this->register_enable_abilities();
     }
 
     /* ------------------------------ shared ----------------------------- */
+
+    /**
+     * Turn Bricks' own AI abilities on or off, or report their state.
+     *
+     * Bricks only *registers* its native abilities when its master toggle is on
+     * (and only if the WordPress Abilities API is present and BRICKS_DISABLE_MCP
+     * is not set). Until then nothing lands in the abilities registry, so the
+     * agent cannot see or call them. This ability flips Bricks' own toggles so
+     * its abilities register, after which they appear in the "bricks" cluster.
+     *
+     * enable/disable write into Bricks' own settings (the global-settings blob
+     * key abilitiesApi plus the bricks_mcp_settings option) and re-sync Bricks'
+     * in-memory copy so the change takes effect in the same request. This writes
+     * into another plugin's settings and is therefore coupled to Bricks' current
+     * layout (Bricks 2.4+). BRICKS_DISABLE_MCP forces off and cannot be overridden.
+     */
+    /**
+     * Turn Bricks' own AI abilities on or off, or report their state.
+     *
+     * Bricks only registers its native abilities when its master toggle is on
+     * (and only if the WordPress Abilities API is present and BRICKS_DISABLE_MCP
+     * is not set). Until then nothing lands in the abilities registry, so the
+     * agent cannot see or call them. This ability flips Bricks' own toggles so
+     * its abilities register, after which they appear in the "bricks" cluster.
+     *
+     * enable/disable write into Bricks' own settings (the global-settings blob
+     * key abilitiesApi plus the bricks_mcp_settings option) and re-sync Bricks'
+     * in-memory copy so the change takes effect in the same request. This writes
+     * into another plugin's settings and is coupled to Bricks' current layout
+     * (Bricks 2.4+). BRICKS_DISABLE_MCP forces off and cannot be overridden.
+     */
+    private function register_enable_abilities() {
+        // Only offer this where Bricks ships abilities at all (2.4+).
+        if ( ! class_exists( 'Bricks\\Abilities\\Manager' ) ) {
+            return;
+        }
+
+        wp_register_ability( 'atarim/bricks-enable-abilities', [
+            'label' => 'Enable Bricks Abilities', 'category' => 'atarim',
+            'description' => 'Turn Bricks\' own native AI abilities on or off, or check their state. Bricks does not register its native abilities until its own toggle is enabled, so if you are working on a Bricks site and its native tools are not listed, call this with action:"enable" first, then re-list the "bricks" cluster to get them. action:"status" reports whether Bricks supports abilities, whether they are enabled, and whether a site constant has force-disabled them. Enabling turns on Bricks\' default ability set (its own default-off, higher-risk abilities stay off). Refused when the site defines BRICKS_DISABLE_MCP.',
+            'input_schema' => [
+                'type' => 'object',
+                'properties' => [
+                    'action' => [ 'type' => 'string', 'enum' => [ 'status', 'enable', 'disable' ], 'default' => 'status', 'description' => 'status: report state (no change). enable/disable: flip Bricks\' native abilities.' ],
+                ],
+                'additionalProperties' => false,
+            ],
+            'output_schema' => [
+                'type' => 'object',
+                'properties' => [
+                    'success'             => [ 'type' => 'boolean' ],
+                    'supported'           => [ 'type' => 'boolean', 'description' => 'Whether this Bricks version ships AI abilities.' ],
+                    'enabled'             => [ 'type' => 'boolean', 'description' => 'Whether Bricks\' native abilities are currently registered/on.' ],
+                    'blocked_by_constant' => [ 'type' => 'boolean', 'description' => 'True when BRICKS_DISABLE_MCP forces them off.' ],
+                    'message'             => [ 'type' => 'string' ],
+                ],
+                'required' => [ 'success', 'supported', 'enabled', 'message' ],
+            ],
+            'execute_callback' => function( $input = [] ) {
+                $action = isset( $input['action'] ) ? (string) $input['action'] : 'status';
+
+                $supported = class_exists( 'Bricks\\Abilities\\Manager' );
+                $blocked   = defined( 'BRICKS_DISABLE_MCP' ) && (bool) constant( 'BRICKS_DISABLE_MCP' );
+                $enabled   = $supported && method_exists( 'Bricks\\Abilities\\Manager', 'is_enabled' )
+                    ? (bool) \Bricks\Abilities\Manager::is_enabled()
+                    : false;
+
+                if ( 'status' === $action ) {
+                    return [
+                        'success'             => true,
+                        'supported'           => $supported,
+                        'enabled'             => $enabled,
+                        'blocked_by_constant' => $blocked,
+                        'message'             => $blocked
+                            ? 'Bricks abilities are force-disabled by the BRICKS_DISABLE_MCP site constant.'
+                            : ( $enabled ? 'Bricks abilities are enabled.' : 'Bricks abilities are supported but currently off.' ),
+                    ];
+                }
+
+                if ( $blocked ) {
+                    return [
+                        'success'             => false,
+                        'supported'           => $supported,
+                        'enabled'             => $enabled,
+                        'blocked_by_constant' => true,
+                        'message'             => 'Cannot change Bricks abilities: the site defines BRICKS_DISABLE_MCP, which forces them off. Remove that constant to manage them.',
+                    ];
+                }
+
+                $target = ( 'enable' === $action );
+
+                // 1) Master flag in Bricks' global-settings blob (merge, do not clobber).
+                $global = get_option( 'bricks_global_settings', [] );
+                if ( ! is_array( $global ) ) {
+                    $global = [];
+                }
+                if ( $target ) {
+                    $global['abilitiesApi'] = true;
+                } else {
+                    unset( $global['abilitiesApi'] );
+                }
+                update_option( 'bricks_global_settings', $global );
+
+                // Re-sync Bricks' in-memory copy so is_enabled() reflects the change
+                // this same request (Bricks caches global settings in a static).
+                if ( class_exists( 'Bricks\\Database' ) && isset( \Bricks\Database::$global_settings ) && is_array( \Bricks\Database::$global_settings ) ) {
+                    if ( $target ) {
+                        \Bricks\Database::$global_settings['abilitiesApi'] = true;
+                    } else {
+                        unset( \Bricks\Database::$global_settings['abilitiesApi'] );
+                    }
+                }
+
+                // 2) The per-MCP enabled flag in bricks_mcp_settings.
+                $mcp = get_option( 'bricks_mcp_settings', [] );
+                if ( ! is_array( $mcp ) ) {
+                    $mcp = [];
+                }
+                $mcp['enabled'] = $target;
+                update_option( 'bricks_mcp_settings', $mcp );
+
+                $now = method_exists( 'Bricks\\Abilities\\Manager', 'is_enabled' )
+                    ? (bool) \Bricks\Abilities\Manager::is_enabled()
+                    : $target;
+
+                return [
+                    'success'             => true,
+                    'supported'           => $supported,
+                    'enabled'             => $now,
+                    'blocked_by_constant' => false,
+                    'message'             => $target
+                        ? 'Bricks abilities enabled. Re-list the "bricks" cluster to see Bricks\' native tools.'
+                        : 'Bricks abilities disabled.',
+                ];
+            },
+            'permission_callback' => function() { return current_user_can( 'manage_options' ); },
+            'meta' => $this->rw_meta( true ),
+        ] );
+    }
 
     private function ro_meta() {
         return [ 'mcp' => [ 'public' => true, 'type' => 'tool' ], 'annotations' => [ 'readonly' => true, 'destructive' => false, 'idempotent' => true ] ];

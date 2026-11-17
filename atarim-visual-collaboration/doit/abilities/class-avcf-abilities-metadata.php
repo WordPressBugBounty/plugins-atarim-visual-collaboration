@@ -1140,6 +1140,10 @@ class AVCF_Abilities_Metadata extends AVCF_Abilities_Base {
                     return [ 'success' => false, 'key' => $key, 'message' => "This is an Atarim plugin meta key and cannot be written through the generic meta tool." ];
                 }
 
+                if ( $this->avcf_is_role_meta_key( $key ) ) {
+                    return [ 'success' => false, 'key' => $key, 'message' => 'This meta key holds the user\'s role and capabilities; writing it can grant administrator access. Use atarim/change-user-role to change a user\'s role.' ];
+                }
+
                 $result = update_user_meta( $user_id, $key, $input['value'] );
                 if ( $result === false ) {
                     // update_user_meta returns false on "same value" OR failure; distinguish.
@@ -1377,6 +1381,24 @@ class AVCF_Abilities_Metadata extends AVCF_Abilities_Base {
         // Normalise a leading underscore so _avc_*, _avcf_*, avc_*, avcf_* all match.
         $k = ltrim( (string) $key, '_' );
         return strpos( $k, 'avc_' ) === 0 || strpos( $k, 'avcf_' ) === 0;
+    }
+
+    /**
+     * Whether a user meta key stores the user's role: {prefix}capabilities or
+     * {prefix}user_level, including a multisite blog's {prefix}{blog_id}_ form.
+     * Writing either directly grants any role, so the generic meta tool refuses
+     * them and points at the role ability instead.
+     *
+     * @param string $key Meta key.
+     * @return bool
+     */
+    private function avcf_is_role_meta_key( $key ) {
+        global $wpdb;
+        if ( ! isset( $wpdb ) || ! is_object( $wpdb ) ) {
+            return false;
+        }
+        $pattern = '/^' . preg_quote( $wpdb->base_prefix, '/' ) . '(\\d+_)?(capabilities|user_level)$/i';
+        return preg_match( $pattern, (string) $key ) === 1;
     }
 
     private function avcf_reject_unsafe_meta_write( $field, $value ) {

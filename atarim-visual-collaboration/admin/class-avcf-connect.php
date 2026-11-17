@@ -105,10 +105,34 @@ class AVCF_Connect {
         $this->authorise();
 
         $key = isset($_POST['connect_key']) ? sanitize_text_field(wp_unslash($_POST['connect_key'])) : '';
-        if (! preg_match('/^wp_read_[A-Za-z0-9]{20,100}$/', $key)) {
+        if (! self::is_connect_key($key)) {
             wp_send_json_error(['message' => __('This connection link is not valid.', 'atarim-visual-collaboration')], 400);
         }
 
+        $described = $this->describe($key);
+        if (is_wp_error($described)) {
+            wp_send_json_error(['message' => $described->get_error_message()], 400);
+        }
+
+        set_transient($this->offer_key(), $key, self::OFFER_TTL);
+
+        wp_send_json_success($described);
+    }
+
+    /**
+     * Whether $key looks like a key Atarim approved ahead of time.
+     */
+    public static function is_connect_key($key) {
+        return (bool) preg_match('/^wp_read_[A-Za-z0-9]{20,100}$/', (string) $key);
+    }
+
+    /**
+     * Name the Atarim account and workspace an approved key would connect to.
+     * Does not use up the key.
+     *
+     * @return array|WP_Error ['account' => [name, email], 'workspace' => [name]|null]
+     */
+    public function describe($key) {
         $response = wp_remote_get(AVCF_CRM_API . 'wp/connect-sessions/describe?connect_key=' . rawurlencode($key), [
             'timeout' => 20,
             'headers' => ['Accept' => 'application/json'],
@@ -116,12 +140,10 @@ class AVCF_Connect {
         $body = $this->json_body($response);
 
         if (is_wp_error($response) || 200 !== wp_remote_retrieve_response_code($response) || empty($body['account'])) {
-            wp_send_json_error(['message' => __('This connection has expired. Start it again from Atarim.', 'atarim-visual-collaboration')], 400);
+            return new WP_Error('avcf_connect_expired', __('This connection has expired. Start it again from Atarim.', 'atarim-visual-collaboration'));
         }
 
-        set_transient($this->offer_key(), $key, self::OFFER_TTL);
-
-        wp_send_json_success([
+        return [
             'account' => [
                 'name' => sanitize_text_field($body['account']['name'] ?? ''),
                 'email' => sanitize_email($body['account']['email'] ?? ''),
@@ -129,7 +151,7 @@ class AVCF_Connect {
             'workspace' => ! empty($body['workspace']['name'])
                 ? ['name' => sanitize_text_field($body['workspace']['name'])]
                 : null,
-        ]);
+        ];
     }
 
     /**
@@ -176,11 +198,14 @@ class AVCF_Connect {
     }
 
     /**
-     * Trade an approved read key for a token and activate the site with it.
+     * Trade an approved read key for a token and activate the site with it,
+     * as the current user, who becomes the site's webmaster.
      *
+     * @param bool $sign_in_browser Also mint a key that signs the admin's
+     *                              browser in; pointless with no browser (WP-CLI).
      * @return true|'pending'|WP_Error
      */
-    private function redeem($read_key) {
+    public function redeem($read_key, $sign_in_browser = true) {
         $response = wp_remote_get(AVCF_CRM_API . 'wp/pollForAccessToken?read_key=' . rawurlencode($read_key), [
             'timeout' => 20,
             'headers' => ['Accept' => 'application/json'],
@@ -204,7 +229,7 @@ class AVCF_Connect {
         $workspace_id = isset($body['workspace_id']) ? absint($body['workspace_id']) : 0;
 
         $activated = $this->activate($body['access_token'], $workspace_id);
-        if (true === $activated) {
+        if (true === $activated && $sign_in_browser) {
             $this->login_key = $this->mint_login_key($body['access_token'], $workspace_id);
         }
 
@@ -283,7 +308,7 @@ class AVCF_Connect {
         if (is_wp_error($response)) {
             // Atarim may have recorded the site before the answer was lost. A
             // fresh connect merges into that site and delivers the licence.
-            return new WP_Error('avcf_connect', __('Atarim did not answer while finishing the connection. Click Connect again to finish.', 'atarim-visual-collaboration'));
+            return new WP_Error('avcf_connect_unfinished', __('Atarim did not answer while finishing the connection. Click Connect again to finish.', 'atarim-visual-collaboration'));
         }
 
         $body = $this->json_body($response);

@@ -320,6 +320,9 @@ class AVCF_Abilities_Plugins extends AVCF_Abilities_Base {
                 if ( ! function_exists( 'activate_plugin' ) ) {
                     require_once ABSPATH . 'wp-admin/includes/plugin.php';
                 }
+                // Activation and deactivation hooks (e.g. WP Super Cache) call wp-admin helpers such as get_home_path().
+                require_once ABSPATH . 'wp-admin/includes/file.php';
+                require_once ABSPATH . 'wp-admin/includes/misc.php';
 
                 $plugin_file = isset( $input['plugin_file'] ) ? $input['plugin_file'] : '';
                 $plugin_file = ltrim( str_replace( [ '..', '\\' ], '', $plugin_file ), '/' );
@@ -674,6 +677,9 @@ class AVCF_Abilities_Plugins extends AVCF_Abilities_Base {
                 if ( ! function_exists( 'deactivate_plugins' ) ) {
                     require_once ABSPATH . 'wp-admin/includes/plugin.php';
                 }
+                // Activation and deactivation hooks (e.g. WP Super Cache) call wp-admin helpers such as get_home_path().
+                require_once ABSPATH . 'wp-admin/includes/file.php';
+                require_once ABSPATH . 'wp-admin/includes/misc.php';
 
                 $plugin_file = isset( $input['plugin_file'] ) ? $input['plugin_file'] : '';
                 // Light path normalization without losing the forward slash.
