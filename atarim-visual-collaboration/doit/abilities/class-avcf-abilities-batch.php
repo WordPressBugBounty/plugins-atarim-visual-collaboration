@@ -260,6 +260,20 @@ class AVCF_Abilities_Batch extends AVCF_Abilities_Base {
             return null;
         }
 
+        // Defence in depth for the read/write gate. batch executes abilities
+        // directly, which bypasses the server surface that is narrowed to
+        // read-only tools when Do It is off. batch is itself a write, so it is
+        // already stripped from that surface (and therefore not callable) when
+        // Do It is off; but if it were ever reachable, refuse write sub-abilities
+        // here too. When Do It is off, only an Atarim read-only ability may run.
+        if ( empty( get_option( 'avc_enable_doit', false ) ) ) {
+            $is_atarim = strpos( $name, 'atarim/' ) === 0;
+            $readonly  = isset( $meta['annotations']['readonly'] ) && true === $meta['annotations']['readonly'];
+            if ( ! ( $is_atarim && $readonly ) ) {
+                return null;
+            }
+        }
+
         return $ability;
     }
 

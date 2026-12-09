@@ -93,6 +93,16 @@ require_once( AVCF_PLUGIN_DIR . 'third-party/flamingo/class-avcf-flamingo-detect
 // Backup detectors (standalone per-plugin clusters).
 require_once( AVCF_PLUGIN_DIR . 'third-party/backup/jetbackup/class-avcf-jetbackup-detector.php' );
 
+// Database — the database system is detected from the server string wpdb already
+// holds. Slow-query capture hooks in here, eagerly, because it has to time
+// queries on ordinary page loads; it does nothing unless a capture window is open.
+require_once( AVCF_PLUGIN_DIR . 'third-party/database/class-avcf-dbms.php' );
+require_once( AVCF_PLUGIN_DIR . 'third-party/database/mariadb/class-avcf-mariadb-dbms.php' );
+require_once( AVCF_PLUGIN_DIR . 'third-party/database/mysql/class-avcf-mysql-dbms.php' );
+require_once( AVCF_PLUGIN_DIR . 'third-party/database/class-avcf-db.php' );
+require_once( AVCF_PLUGIN_DIR . 'third-party/database/class-avcf-db-slow-queries.php' );
+AVCF_DB_Slow_Queries::bootstrap();
+
 // ---------------------------------------------------------------------------
 // Phase 2: ability classes + MCP bootstrap — only when the Abilities API + MCP
 // Adapter exist. Base class loads first; everything else extends it. This is the
@@ -263,6 +273,19 @@ if ( function_exists('wp_get_abilities') && class_exists('\WP\MCP\Core\McpAdapte
     require_once( AVCF_PLUGIN_DIR . 'third-party/backup/jetbackup/class-avcf-abilities-jetbackup-settings.php' );
     require_once( AVCF_PLUGIN_DIR . 'third-party/backup/jetbackup/class-avcf-abilities-jetbackup-system.php' );
     require_once( AVCF_PLUGIN_DIR . 'third-party/backup/jetbackup/class-avcf-abilities-jetbackup-restore-point.php' );
+
+    // Database (cluster named after the database system, e.g. "mariadb").
+    // Introspection, previews, SQL changes with read-before-write, undo, cleanup.
+    require_once( AVCF_PLUGIN_DIR . 'third-party/database/class-avcf-db-sql-statement.php' );
+    require_once( AVCF_PLUGIN_DIR . 'third-party/database/class-avcf-db-snapshot.php' );
+    require_once( AVCF_PLUGIN_DIR . 'third-party/database/class-avcf-db-reads.php' );
+    require_once( AVCF_PLUGIN_DIR . 'third-party/database/class-avcf-db-changes.php' );
+    require_once( AVCF_PLUGIN_DIR . 'third-party/database/class-avcf-db-sql-runner.php' );
+    require_once( AVCF_PLUGIN_DIR . 'third-party/database/class-avcf-db-cleanup.php' );
+    require_once( AVCF_PLUGIN_DIR . 'third-party/database/class-avcf-db-autoload.php' );
+    require_once( AVCF_PLUGIN_DIR . 'third-party/database/class-avcf-abilities-db-base.php' );
+    require_once( AVCF_PLUGIN_DIR . 'third-party/database/class-avcf-abilities-db-inspect.php' );
+    require_once( AVCF_PLUGIN_DIR . 'third-party/database/class-avcf-abilities-db-write.php' );
 
     // -----------------------------------------------------------------------
     // MCP bootstrap — orchestrator + hooks. Runs at load time, inside the same

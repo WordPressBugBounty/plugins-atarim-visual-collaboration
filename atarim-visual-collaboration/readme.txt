@@ -1,7 +1,7 @@
 === Atarim - AI Agency & MCP Server for WordPress: Edit Pages, Fix Code, Update Plugins, SEO & Client Feedback ===
 Contributors: wpfeedback, pratapdungrani
-Tags: ai, mcp, agency, client feedback, automation, seo
-Stable tag: 5.2.0
+Tags: ai, mcp, agency, client feedback, automation, seo, connector
+Stable tag: 5.2.1
 Requires at least: 6.0
 Requires PHP: 7.4
 Tested up to: 7.1.4
@@ -299,6 +299,12 @@ A free account includes one site and 200 AI credits. The paid plan is $67 a mont
 10. A workflow template. When a page review finishes, open a task for every critical issue and post it to Slack. You see the trigger, the actions and the credit cost before it runs.
 
 == Changelog ==
+
+= 5.2.1 =
+* **"Do It" now has a read-only mode** – when Do It is turned off, Atarim's assistant can still read your site (content, settings and status) but can no longer make any changes: every write action, along with tools provided by other plugins, is hidden and blocked until you turn Do It back on. Previously, turning Do It off switched the connection off entirely.
+* **Two-factor respected on one-click login** – if your WordPress admin account has two-factor authentication set up (Two Factor, WP 2FA or Wordfence), one-click login from the Atarim dashboard now takes you through your normal login so the second factor is still required, instead of signing you in without it.
+* **Security fix (AI off-switch)** – closed a gap where the assistant's access token could still be accepted on other requests while Do It was turned off. The token is now matched strictly against Atarim's own AI endpoint, not anywhere it appeared in the address.
+* **Security hardening (signed consent)** – when a collaborator approves access from within WordPress, the request to Atarim is now signed with the site's own secret and limited to allowed roles, so a self-registered account can't request access on someone else's behalf.
 
 = 5.2.0 =
 * **Security integrations** – the assistant can now read firewall and security status from Wordfence (firewall state, blocked requests, scan results) and Imunify (bot-protection traffic), for use in care reports.

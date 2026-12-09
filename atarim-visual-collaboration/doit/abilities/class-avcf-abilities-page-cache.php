@@ -85,6 +85,35 @@ class AVCF_Abilities_Page_Cache extends AVCF_Abilities_Base {
      * @param array $input
      * @return array
      */
+    /**
+     * Notes explaining a host-level reason the cache could not be turned on.
+     *
+     * The cache plugins report these as printed admin notices, but some (e.g.
+     * Cache Enabler) print nothing when wp-config.php is read-only, so the enable
+     * fails with no reason. These checks name the genuine blocker. Each only
+     * fires when the cache is actually blocked right now (constant off AND the
+     * file it lives in is not writable), so a normal first enable — where the
+     * plugin just wrote the constant and it takes effect on the next request —
+     * adds no misleading note.
+     *
+     * @return string[]
+     */
+    protected function avcf_cache_blockers() {
+        $notes       = [];
+        $wp_config    = ABSPATH . 'wp-config.php';
+        $content_dir = defined( 'WP_CONTENT_DIR' ) ? WP_CONTENT_DIR : ABSPATH . 'wp-content';
+
+        if ( ! ( defined( 'WP_CACHE' ) && WP_CACHE ) && file_exists( $wp_config ) && ! is_writable( $wp_config ) ) {
+            $notes[] = 'wp-config.php is not writable, so the WP_CACHE constant that page caching needs could not be set. Make wp-config.php writable and try again, or add "define( \'WP_CACHE\', true );" to it by hand.';
+        }
+
+        if ( ! file_exists( $content_dir . '/advanced-cache.php' ) && ! is_writable( $content_dir ) ) {
+            $notes[] = 'The wp-content directory is not writable, so the cache plugin could not install its advanced-cache.php drop-in, which is what serves cached pages. Make wp-content writable and re-save the cache plugin\'s settings.';
+        }
+
+        return $notes;
+    }
+
     protected function avcf_switch( $enable, $input ) {
         $active    = array_values( array_filter( self::PROVIDERS, [ $this, 'avcf_is_active' ] ) );
         $requested = isset( $input['provider'] ) ? (string) $input['provider'] : null;
@@ -106,6 +135,9 @@ class AVCF_Abilities_Page_Cache extends AVCF_Abilities_Base {
         $notes = $this->avcf_notes( (string) ob_get_clean() );
         if ( $enable && $provider === 'litespeed' && ! $this->avcf_on_litespeed_server() ) {
             $notes[] = 'LiteSpeed Cache serves cached pages only on a LiteSpeed web server or through QUIC.cloud, and this server reports ' . ( $_SERVER['SERVER_SOFTWARE'] ?? 'no server software' ) . '.';
+        }
+        if ( $enable ) {
+            $notes = array_merge( $notes, $this->avcf_cache_blockers() );
         }
 
         $seen = $this->avcf_read_back( $provider );

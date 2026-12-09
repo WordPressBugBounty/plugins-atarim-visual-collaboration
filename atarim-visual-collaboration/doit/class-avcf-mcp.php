@@ -37,6 +37,9 @@ class AVCF_MCP {
     /** JSON-RPC code the MCP adapter returns for an unknown tool name. */
     const TOOL_NOT_FOUND = -32003;
 
+    /** JSON-RPC server-error code for a request whose body the host discarded. */
+    const BODY_LOST = -32010;
+
     /**
      * Request header naming the tool clusters the caller wants listed.
      *
@@ -462,6 +465,13 @@ class AVCF_MCP {
             $this->avcf_register_cluster( 'jetbackup', new AVCF_Abilities_JetBackup_System() );
             $this->avcf_register_cluster( 'jetbackup', new AVCF_Abilities_JetBackup_Restore_Point() );
         }
+
+        // Database: one cluster, named after the database system behind the site.
+        $dbms = AVCF_DB::dbms();
+        if ( null !== $dbms ) {
+            $this->avcf_register_cluster( $dbms->slug(), new AVCF_Abilities_DB_Inspect() );
+            $this->avcf_register_cluster( $dbms->slug(), new AVCF_Abilities_DB_Write() );
+        }
     }
 
     /**
@@ -683,6 +693,22 @@ class AVCF_MCP {
      * @param WP_REST_Request  $request Current request.
      * @return mixed
      */
+    /**
+     * Whether "Do It" (write actions) is enabled for this site.
+     *
+     * "Do It" is the read/write switch, not an on/off for the whole endpoint:
+     * when it is OFF, Atarim's own read-only abilities stay available and every
+     * write ability (plus every non-Atarim tool) is removed from the server
+     * surface in avcf_mcp_setup_server(). When it is ON, the full surface is
+     * exposed. Read it in one place so the surface filter and any other caller
+     * agree.
+     *
+     * @return bool
+     */
+    private function avcf_doit_enabled() {
+        return ! empty( $this->function->avcf_get_setting_data( 'avc_enable_doit', false ) );
+    }
+
     public function avcf_mcp_gate_when_disabled( $result, $server, $request ) {
         if ( is_wp_error( $result ) ) {
             return $result;
@@ -693,16 +719,67 @@ class AVCF_MCP {
             return $result;
         }
 
-        $enabled = $this->function->avcf_get_setting_data( 'avc_enable_doit', false );
-        if ( empty( $enabled ) ) {
-            return new WP_Error(
-                'avc_doit_disabled',
-                __( 'Do It via Atarim AI is disabled for this site. Enable it from the Atarim plugin settings to allow execution.', 'atarim-visual-collaboration' ),
-                [ 'status' => 403 ]
-            );
+        // Do It being off no longer blocks the whole endpoint. "Off" means
+        // read-only: Atarim's own read abilities stay reachable so the agent can
+        // still inspect the site, while every write ability and every non-Atarim
+        // tool is stripped from the server surface in avcf_mcp_setup_server().
+        // That surface is the enforcement point for both tools/list (writes are
+        // not listed) and tools/call (the adapter only runs tools in the
+        // surface, so a write — or a write nested in atarim/batch, which is
+        // itself a write and therefore also stripped — is refused). We keep this
+        // method only for the lost-body check below.
+        $lost_body = $this->avcf_mcp_lost_body_error( $request );
+        if ( null !== $lost_body ) {
+            return $lost_body;
         }
 
         return $result;
+    }
+
+    /**
+     * Detect a request whose body the host discarded before PHP could read it.
+     *
+     * PHP buffers a request body over 16 KB to a temp file; when that write
+     * fails (e.g. the account is over disk quota) PHP discards the whole body and
+     * WordPress receives an empty one, so the MCP adapter answers the misleading
+     * JSON-RPC -32700 "Invalid JSON in request body" and the caller trims its
+     * payload trying to fix a malformed request that was never malformed. The web
+     * server still sets CONTENT_LENGTH, so a positive length with an empty body is
+     * a lost body, not bad JSON. Returns a JSON-RPC error response for that case,
+     * or null to let the request proceed (so genuinely malformed JSON still
+     * reaches the adapter and gets -32700).
+     *
+     * @param WP_REST_Request $request Current request.
+     * @return WP_REST_Response|null
+     */
+    private function avcf_mcp_lost_body_error( $request ) {
+        $length = isset( $_SERVER['CONTENT_LENGTH'] ) ? (int) $_SERVER['CONTENT_LENGTH'] : 0;
+        if ( $length <= 0 ) {
+            return null;
+        }
+
+        $body = is_object( $request ) && method_exists( $request, 'get_body' ) ? (string) $request->get_body() : '';
+        if ( '' !== $body ) {
+            return null;
+        }
+
+        $message = sprintf(
+        /* translators: %d: number of bytes the client sent. */
+            __( 'Request body lost in transit (%d bytes sent, 0 received). The host may be out of disk space. Retry with content_url, or free space on the host.', 'atarim-visual-collaboration' ),
+            $length
+        );
+
+        $response = new WP_REST_Response( [
+            'jsonrpc' => '2.0',
+            'error'   => [
+                'code'    => self::BODY_LOST,
+                'message' => $message,
+            ],
+            'id'      => null,
+        ] );
+        $response->set_status( 200 );
+
+        return $response;
     }
 
     /**
@@ -719,7 +796,17 @@ class AVCF_MCP {
         }
 
         $request_uri = sanitize_text_field( wp_unslash( $_SERVER['REQUEST_URI'] ) );
-        if ( ! $this->avcf_is_protected_mcp_route( $request_uri ) ) {
+
+        // Match on the request PATH only, never the raw URI. This filter runs on
+        // determine_current_user, before WP has parsed the REST route, so we can't
+        // ask the request for its route here and must derive the path ourselves.
+        // Stripping the query string is what matters: otherwise a value such as
+        // ?x=/atarim/mcp on an unrelated endpoint would be seen as an MCP request
+        // and get the caller mapped to an admin on a surface the Do It gate (which
+        // matches the parsed route) never guards. A malformed URI yields an empty
+        // path, which fails the check and safely skips token mapping.
+        $request_path = (string) wp_parse_url( $request_uri, PHP_URL_PATH );
+        if ( ! $this->avcf_is_protected_mcp_route( $request_path ) ) {
             return $user_id;
         }
 
@@ -777,6 +864,12 @@ class AVCF_MCP {
             // 'mcp-adapter/execute-ability',
         );
 
+        // Names of Atarim's own read-only abilities (atarim/ prefix +
+        // annotations.readonly === true). When Do It is off, the server surface
+        // is narrowed to exactly these — see the Do It filter after the cluster
+        // logic below.
+        $atarim_reads = [];
+
         if ( function_exists( 'wp_get_abilities' ) ) {
             foreach ( wp_get_abilities() as $ability ) {
                 if ( ! is_object( $ability ) || ! method_exists( $ability, 'get_meta' ) || ! method_exists( $ability, 'get_name' ) ) {
@@ -804,6 +897,17 @@ class AVCF_MCP {
                 }
 
                 $tools[] = $name;
+
+                // Record Atarim's own read-only abilities for the Do It filter.
+                // We trust the readonly flag only for atarim/ tools (ours, and
+                // audited). A non-Atarim tool's self-declared flag is never
+                // trusted: it is simply never recorded here, so it is dropped
+                // from the surface when Do It is off.
+                if ( $is_atarim
+                    && isset( $meta['annotations']['readonly'] )
+                    && true === $meta['annotations']['readonly'] ) {
+                    $atarim_reads[ $name ] = true;
+                }
 
                 // Group third-party tools into a cluster named after the vendor
                 // prefix of their id (elementor/..., ws-form/...), so they appear in
@@ -880,6 +984,21 @@ class AVCF_MCP {
             && ! in_array( 'atarim/batch', $blocked, true )
             && ! in_array( 'atarim/batch', $allowed, true ) ) {
             $allowed[] = 'atarim/batch';
+        }
+
+        // Read/write gate. When Do It is off, narrow the server surface to
+        // Atarim's own read-only abilities. Every write ability, every non-Atarim
+        // tool, and atarim/batch (a write that executes other abilities directly,
+        // which would otherwise bypass this surface) are removed — so tools/list
+        // advertises only reads and tools/call refuses anything else. Placed last
+        // so it also overrides the atarim/batch re-add above.
+        if ( ! $this->avcf_doit_enabled() ) {
+            $allowed = array_values( array_filter(
+                $allowed,
+                function( $name ) use ( $atarim_reads ) {
+                    return isset( $atarim_reads[ $name ] );
+                }
+            ) );
         }
 
         $this->requested_clusters = $requested;
@@ -1128,10 +1247,23 @@ class AVCF_MCP {
             return null;
         }
 
-        $entry['error']['message'] = __(
+        $message = __(
             'No tool or ability with that name exists on this site. Call tools/list to get the current list, and use only a name that appears in it exactly. Which tools exist depends on which plugins are active on this site, so a tool that exists elsewhere may not exist here. If nothing in the list does what you need, that capability is unavailable here: report that and stop, rather than trying another name.',
             'atarim-visual-collaboration'
         );
+
+        // When Do It is off the surface is read-only, so a write tool the caller
+        // knows (or one from a cached listing) is intentionally absent rather than
+        // nonexistent. Say so, so the agent does not conclude the capability does
+        // not exist at all.
+        if ( ! $this->avcf_doit_enabled() ) {
+            $message .= ' ' . __(
+                    'Note: "Do It" is currently disabled for this site, so only read-only tools are available; write actions are hidden until the site owner enables Do It in the Atarim settings.',
+                    'atarim-visual-collaboration'
+                );
+        }
+
+        $entry['error']['message'] = $message;
 
         return $entry;
     }

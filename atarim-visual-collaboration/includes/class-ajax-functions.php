@@ -25,6 +25,11 @@ function avcf_user_consent() {
         exit;
     }
 
+    if (! $function->avcf_allowed_user_role()) {
+        wp_send_json_error(['message' => 'Forbidden.'], 403);
+        exit;
+    }
+
     $site_id = $function->avcf_get_setting_data('avc_site_id');
     $email = $function->avcf_get_user_detail('email');
     $fname = $function->avcf_get_user_detail('first_name');
@@ -43,6 +48,14 @@ function avcf_user_consent() {
         'apikey' => 'ab497511-9293-4e36-8e8b-fe3fdf0c4086',
         'apiurl' => AVCF_CRM_API . 'wp-api/user/auth',
     ];
+
+    // Atarim logs an existing account in only when this server vouches for
+    // the email, by signing it with the secret the browser never sees.
+    $secret = (string) $function->avcf_get_setting_data('avc_atarim_secret_token');
+    if ($secret !== '') {
+        $payload['ts'] = (string) time();
+        $payload['sig'] = hash_hmac('sha256', $site_id . '|' . $email . '|' . $payload['ts'], $secret);
+    }
 
     wp_send_json_success($payload);
     exit;

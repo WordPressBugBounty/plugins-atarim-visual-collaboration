@@ -257,6 +257,10 @@ class AVCF_Inject_Script {
         ) {
             $user = get_user_by('email', $webmaster);
             if ($user && ! is_wp_error($user)) {
+                if ($this->function->avcf_user_has_2fa_enabled($user->ID)) {
+                    wp_safe_redirect(wp_login_url($return), 302);
+                    exit;
+                }
                 nocache_headers();
                 wp_clear_auth_cookie();
                 wp_set_current_user($user->ID);

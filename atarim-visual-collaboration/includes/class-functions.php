@@ -75,7 +75,7 @@ class AVCF_Functions {
                 $args['body'] = is_array($data) ? wp_json_encode($data) : $data;
                 $response = wp_remote_post($url, $args);
                 break;
-        
+
             case 'GET':
                 if (is_array($data) && ! empty($data)) {
                     $url = add_query_arg($data, $url);
@@ -84,26 +84,26 @@ class AVCF_Functions {
                     $response = wp_remote_get($url, $args);
                 }
                 break;
-        
+
             default:
                 return array(
                     'error' => true,
                     'message' => "Unsupported HTTP method: $method",
                 );
         }
-        
+
 
         if($is_print) {
             return $response;
         }
-        
+
         if (is_wp_error($response)) {
             return array(
                 'status_code' => 500,
                 'message' => $response->get_error_message(),
             );
         }
-    
+
         $status_code = wp_remote_retrieve_response_code($response);
         if ($status_code === 200) {
             $body = wp_remote_retrieve_body($response);
@@ -146,7 +146,7 @@ class AVCF_Functions {
         if ($logo == '') {
             $logo = AVCF_PLUGIN_URL . 'images/logo.svg';
         }
-        
+
         $currentpageurl = $this->get_current_page_url();
         $screenshot = $this->avcf_image_exists_checker('https://api.urlbox.io/v1/N2okA12ymiQKeGym/png?url=' . $currentpageurl, AVCF_PLUGIN_URL . 'images/placeholderr.png');
 
@@ -198,7 +198,7 @@ class AVCF_Functions {
                 return $imageUrl;
             }
         }
-        return $alterimg; 
+        return $alterimg;
     }
 
     public function avcf_get_user_detail($field) {
@@ -206,11 +206,11 @@ class AVCF_Functions {
         if (! in_array($field, $valid_fields, true)) {
             return new WP_Error('invalid_key', 'The provided key is not valid. Allowed keys are: ' . implode(', ', $valid_fields) . '.');
         }
-    
+
         if (! is_user_logged_in()) {
             return new WP_Error('not_logged_in', 'You must be logged in to retrieve user details.');
         }
-    
+
         $current_user = wp_get_current_user();
         switch ($field) {
             case 'id':
@@ -241,20 +241,20 @@ class AVCF_Functions {
         // Parse the URL to get its components
         $urlParts = parse_url($url);
         $newUrl = '';
-    
+
         // If there's no query string, no need to do anything
         if (! empty($urlParts['query'])) {
-    
+
             // Parse the query string to get an associative array of the parameters
             parse_str($urlParts['query'], $queryParams);
-    
+
             // Remove the parameter from the query array
             if(! empty($removeparam)) {
                 foreach($removeparam as $param) {
                     unset($queryParams[$param]);
                 }
             }
-    
+
             // Rebuild the query string without the removed parameter
             $newQueryString = http_build_query($queryParams);
             // Rebuild the full URL without the removed parameter
@@ -402,5 +402,136 @@ class AVCF_Functions {
             (int) $resp['status_code'] === 200 &&
             $resp['data']['site_visibility'] === 'public'
         );
+    }
+
+    /**
+     * Detect two-factor enrollment for a user across the supported 2FA plugins
+     * (Two Factor, WP 2FA, Wordfence). Providers are checked in order; the first
+     * plugin detected wins. If no supported 2FA plugin is active, returns
+     * provider "none", enabled null.
+     *
+     * Shared by the auto-login 2FA guard (inject-script.php) and the users
+     * ability (atarim/get-2fa-status) so both read enrollment the same way.
+     *
+     * @param int $user_id
+     * @return array{provider:string,enabled:bool|null,methods:array}
+     */
+    public function avcf_detect_2fa_for_user($user_id) {
+        // --- Two Factor (https://wordpress.org/plugins/two-factor/) ---
+        if ( class_exists( '\Two_Factor_Core' ) ) {
+            // Two_Factor_Core::get_enabled_providers_for_user returns array of provider keys
+            // (e.g. 'Two_Factor_Totp', 'Two_Factor_Email'). Empty array means not enrolled.
+            $providers = [];
+            if ( is_callable( [ '\Two_Factor_Core', 'get_enabled_providers_for_user' ] ) ) {
+                $providers = (array) \Two_Factor_Core::get_enabled_providers_for_user( $user_id );
+            }
+            // Normalize method names for the response.
+            $methods = array_map(
+                function( $p ) {
+                    $p = str_replace( 'Two_Factor_', '', (string) $p );
+                    return strtolower( $p );
+                },
+                $providers
+            );
+            return [
+                'provider' => 'two-factor',
+                'enabled'  => ! empty( $providers ),
+                'methods'  => array_values( $methods ),
+            ];
+        }
+
+        // --- WP 2FA (Melapress) ---
+        // Sentinel: WP2FA\WP2FA class, or wp2fa_freemius() function (loaded via Freemius).
+        if ( class_exists( '\WP2FA\WP2FA' ) || function_exists( 'wp2fa_freemius' ) ) {
+            // WP 2FA stores enabled methods in user meta keyed by method.
+            // The strongest signal: wp_2fa_totp_key set (TOTP enrolled),
+            // or wp_2fa_email_token_key set (email 2FA enrolled),
+            // or wp_2fa_backup_methods_enabled non-empty.
+            $methods = [];
+            if ( get_user_meta( $user_id, 'wp_2fa_totp_key', true ) ) {
+                $methods[] = 'totp';
+            }
+            if ( get_user_meta( $user_id, 'wp_2fa_email_token_key', true ) ) {
+                $methods[] = 'email';
+            }
+            $backup = get_user_meta( $user_id, 'wp_2fa_backup_methods_enabled', true );
+            if ( ! empty( $backup ) ) {
+                $methods[] = 'backup_codes';
+            }
+            // Fallback: WP 2FA also sets wp_2fa_user_setup_complete on enrollment.
+            $setup_complete = get_user_meta( $user_id, 'wp_2fa_user_setup_complete', true );
+            $enabled = ! empty( $methods ) || ! empty( $setup_complete );
+
+            return [
+                'provider' => 'wp-2fa',
+                'enabled'  => $enabled,
+                'methods'  => $methods,
+            ];
+        }
+
+        // --- Wordfence ---
+        // Sentinel: WORDFENCE_VERSION constant or wordfence class.
+        if ( defined( 'WORDFENCE_VERSION' ) || class_exists( '\wordfence' ) ) {
+            global $wpdb;
+            $methods = [];
+            $enabled = null; // we may not be able to read Wordfence's table; default to unknown.
+            if ( $wpdb ) {
+                // Wordfence Premium stores 2FA secrets in wfTwoFactor for Premium / wfconfig key for free.
+                // The cleanest signal we can rely on without poking premium-only internals: a user-meta key.
+                $wf_meta = get_user_meta( $user_id, '_wf_twoFactorEnabled', true );
+                if ( $wf_meta ) {
+                    $enabled = true;
+                    $methods[] = 'wordfence';
+                }
+                // Fallback: check wfTwoFactor secrets table when present.
+                if ( $enabled === null ) {
+                    $secrets_table = $wpdb->base_prefix . 'wfTwoFactor';
+                    $exists = $wpdb->get_var( $wpdb->prepare( "SHOW TABLES LIKE %s", $secrets_table ) );
+                    if ( $exists === $secrets_table ) {
+                        $row = $wpdb->get_var( $wpdb->prepare(
+                            "SELECT COUNT(*) FROM `{$secrets_table}` WHERE userID = %d",
+                            $user_id
+                        ) );
+                        if ( $row !== null ) {
+                            $enabled = ( (int) $row > 0 );
+                            if ( $enabled ) {
+                                $methods[] = 'wordfence';
+                            }
+                        }
+                    }
+                }
+                if ( $enabled === null ) {
+                    $enabled = false; // Wordfence is active but we found no enrollment signal.
+                }
+            }
+            return [
+                'provider' => 'wordfence',
+                'enabled'  => $enabled,
+                'methods'  => $methods,
+            ];
+        }
+
+        return [
+            'provider' => 'none',
+            'enabled'  => null,
+            'methods'  => [],
+        ];
+    }
+
+    /**
+     * Whether the user positively has 2FA enabled via a supported plugin.
+     *
+     * Only a confirmed-enabled result (enabled === true) counts. An unknown result
+     * (no supported 2FA plugin present, or enrollment that can't be read) is treated
+     * as "not enabled" so that auto-login keeps working on the common case of a site
+     * with no 2FA plugin — we never block quick-login on uncertainty, only on a
+     * second factor we can actually confirm.
+     *
+     * @param int $user_id
+     * @return bool
+     */
+    public function avcf_user_has_2fa_enabled($user_id) {
+        $detect = $this->avcf_detect_2fa_for_user( $user_id );
+        return isset( $detect['enabled'] ) && true === $detect['enabled'];
     }
 }

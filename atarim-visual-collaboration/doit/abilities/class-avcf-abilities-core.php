@@ -72,6 +72,7 @@ class AVCF_Abilities_Core extends AVCF_Abilities_Base {
                         'properties' => [
                             'server_version' => [ 'type' => 'string' ],
                             'server_type'    => [ 'type' => 'string' ],
+                            'server_info'    => [ 'type' => 'string', 'description' => 'Raw server version string, e.g. "11.8.3-MariaDB-log".' ],
                             'charset'        => [ 'type' => 'string' ],
                             'collate'        => [ 'type' => 'string' ],
                         ],
@@ -157,6 +158,7 @@ class AVCF_Abilities_Core extends AVCF_Abilities_Base {
                 // --- Database ---
                 $db_version = '';
                 $db_type    = '';
+                $raw_info   = '';
                 if ( $wpdb && method_exists( $wpdb, 'db_server_info' ) ) {
                     $db_version = (string) $wpdb->db_version();
                     $raw_info   = (string) $wpdb->db_server_info();
@@ -205,6 +207,7 @@ class AVCF_Abilities_Core extends AVCF_Abilities_Base {
                     'database' => [
                         'server_version' => $db_version,
                         'server_type'    => $db_type,
+                        'server_info'    => $raw_info,
                         'charset'        => isset( $wpdb->charset ) ? (string) $wpdb->charset : '',
                         'collate'        => isset( $wpdb->collate ) ? (string) $wpdb->collate : '',
                     ],

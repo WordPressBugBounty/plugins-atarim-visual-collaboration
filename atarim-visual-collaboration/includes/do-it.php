@@ -264,9 +264,7 @@ function atarim_stamp_block_ids_on_save($data, $postarr) {
         return $data;
     }
 
-    $blocks  = AVCF_Gutenberg_Helpers::parse_raw($content);
-    $blocks  = atarim_dedupe_block_ids(AVCF_Gutenberg_Helpers::raw_stamp_ids($blocks));
-    $stamped = AVCF_Gutenberg_Helpers::serialize_raw($blocks);
+    $stamped = atarim_stamp_block_content($content);
 
     if ( $stamped !== $content ) {
         $data['post_content'] = wp_slash($stamped);
@@ -275,6 +273,22 @@ function atarim_stamp_block_ids_on_save($data, $postarr) {
     return $data;
 }
 add_filter('wp_insert_post_data', 'atarim_stamp_block_ids_on_save', 10, 2);
+
+/**
+ * Stamp block ids and canonicalise block content, exactly as the on-save filter
+ * does. Shared so a save handler can pre-stamp its content before wp_update_post:
+ * the filter then rewrites nothing, and the receipt compares the bytes that are
+ * actually stored instead of the pre-stamp content. The round-trip is idempotent,
+ * so stamping already-stamped content is a no-op.
+ */
+function atarim_stamp_block_content(string $content): string {
+    if ( ! class_exists('AVCF_Gutenberg_Helpers') || $content === '' ) {
+        return $content;
+    }
+    $blocks = AVCF_Gutenberg_Helpers::parse_raw($content);
+    $blocks = atarim_dedupe_block_ids(AVCF_Gutenberg_Helpers::raw_stamp_ids($blocks));
+    return AVCF_Gutenberg_Helpers::serialize_raw($blocks);
+}
 
 function atarim_ensure_post_stamped($post_id) {
 
@@ -1531,6 +1545,12 @@ function atarim_inline_save_handler(WP_REST_Request $request) {
             ], 404);
         }
 
+        // Stamp here, so the on-save stamp filter rewrites nothing and the receipt
+        // compares the exact content that gets stored. Without this, the filter
+        // stamps unstamped blocks during wp_update_post and the receipt's pre-stamp
+        // bytes no longer match, reporting a landed write as verified:false.
+        $updated = atarim_stamp_block_content($updated);
+
         $undo_revision = atarim_doit_snapshot_revision($post_id);
 
         wp_update_post([
@@ -1801,6 +1821,18 @@ function atarim_elementor_replace_element_by_id(array $nodes, string $target_id,
 
 function atarim_normalize_text(string $text): string {
     $text = wp_strip_all_tags($text);
+
+    // Fold curly quotes to straight before comparing. A stored snippet (e.g. a
+    // task pinned to a paragraph) keeps the straight ' or " the author typed,
+    // while the rendered block carries the curly ' " that wptexturize emits — so
+    // a straight-quote snippet never matches its own rendered block without this.
+    // Covers single and double curly quotes plus the prime / double-prime forms.
+    $text = str_replace(
+        ["\u{2018}", "\u{2019}", "\u{201C}", "\u{201D}", "\u{2032}", "\u{2033}"],
+        ["'", "'", '"', '"', "'", '"'],
+        $text
+    );
+
     $text = preg_replace('/\s+/u', ' ', $text);
     return strtolower(trim($text));
 }

@@ -2,7 +2,7 @@
 /*
  * Plugin Name: Atarim - AI Agency & MCP Server for WordPress: Edit Pages, Fix Code, Update Plugins, SEO & Client Feedback
  * Description: Atarim turns WordPress into an MCP (Model Context Protocol) server, so your AI agent can edit pages, fix code, update plugins and run SEO — with a backup and your approval first.
- * Version: 5.2.0
+ * Version: 5.2.1
  * Requires at least: 6.0
  * Requires PHP: 7.4
  * Author: Atarim

@@ -297,6 +297,29 @@ class AVCF_Gutenberg_Helpers {
         return $n;
     }
 
+    /**
+     * Per-block-name counts over the same tree tree_count() walks (nested
+     * blocks included), so array_sum() of the result equals tree_count().
+     * Computed from the full parse, so it is independent of any max_depth the
+     * read-page view is truncated to.
+     *
+     * @param array $tree
+     * @return array<string,int> block name => occurrences
+     */
+    public static function tree_counts_by_name( $tree ) {
+        $counts = [];
+        foreach ( (array) $tree as $node ) {
+            $name = isset( $node['block'] ) ? (string) $node['block'] : '';
+            $counts[ $name ] = isset( $counts[ $name ] ) ? $counts[ $name ] + 1 : 1;
+            if ( isset( $node['children'] ) && is_array( $node['children'] ) ) {
+                foreach ( self::tree_counts_by_name( $node['children'] ) as $child_name => $child_count ) {
+                    $counts[ $child_name ] = isset( $counts[ $child_name ] ) ? $counts[ $child_name ] + $child_count : $child_count;
+                }
+            }
+        }
+        return $counts;
+    }
+
     /** Detail view of one RAW block. `markup` is exact and safe to hand back to update.markup. */
     public static function raw_full_node( $block, $path ) {
         $name  = isset( $block['blockName'] ) && is_string( $block['blockName'] ) ? $block['blockName'] : '';
@@ -626,13 +649,13 @@ class AVCF_Abilities_Gutenberg extends AVCF_Abilities_Base {
         $self = $this;
         wp_register_ability( 'atarim/gutenberg-read-page', [
             'label' => 'Read Gutenberg Page', 'category' => 'atarim',
-            'description' => 'Parse a post/page\'s Gutenberg blocks into a lean nested tree. Each node: path (index-path "0/1/2"), id (the stable avcBlockId, or null if not yet stamped), block (block name), child_count, and children. IMPORTANT: path is each block\'s real position in the post, not its position in this list. The list omits the whitespace between blocks, so paths are usually NOT contiguous — a page of three blocks typically reads 0, 2, 4. Copy paths verbatim into apply-operations; never renumber, count, or infer them. Pass include_attrs:true for each block\'s attrs + inner html. Returns content_hash — pass it to apply-operations as the stale-edit guard. block_based=false / classic=true means the post is classic HTML (no blocks) and edits would be lossy.',
+            'description' => 'Parse a post/page\'s Gutenberg blocks into a lean nested tree. Each node: path (index-path "0/1/2"), id (the stable avcBlockId, or null if not yet stamped), block (block name), child_count, and children. IMPORTANT: path is each block\'s real position in the post, not its position in this list. The list omits the whitespace between blocks, so paths are usually NOT contiguous — a page of three blocks typically reads 0, 2, 4. Copy paths verbatim into apply-operations; never renumber, count, or infer them. Pass include_attrs:true for each block\'s attrs + inner html. Returns content_hash — pass it to apply-operations as the stale-edit guard. block_based=false / classic=true means the post is classic HTML (no blocks) and edits would be lossy. block_counts maps each block name to how many times it appears (nested blocks included) and sums to total_blocks, so report counts from it rather than counting the tree.',
             'input_schema' => [ 'type' => 'object', 'properties' => [
                 'post_id'       => [ 'type' => 'integer', 'minimum' => 1, 'description' => 'Post/page id (also accepts "post").' ],
                 'include_attrs' => [ 'type' => 'boolean', 'default' => false ],
                 'max_depth'     => [ 'type' => 'integer', 'minimum' => 1, 'default' => 64 ],
             ], 'required' => [ 'post_id' ], 'additionalProperties' => false ],
-            'output_schema'=> [ 'type' => 'object', 'properties' => [ 'success' => [ 'type' => 'boolean' ], 'post_id' => [ 'type' => 'integer' ], 'post_type' => [ 'type' => 'string' ], 'block_based' => [ 'type' => 'boolean' ], 'classic' => [ 'type' => 'boolean' ], 'content_hash' => [ 'type' => 'string' ], 'total_blocks' => [ 'type' => 'integer' ], 'tree' => [ 'type' => 'array' ], 'message' => [ 'type' => 'string' ] ], 'required' => [ 'success', 'message' ] ],
+            'output_schema'=> [ 'type' => 'object', 'properties' => [ 'success' => [ 'type' => 'boolean' ], 'post_id' => [ 'type' => 'integer' ], 'post_type' => [ 'type' => 'string' ], 'block_based' => [ 'type' => 'boolean' ], 'classic' => [ 'type' => 'boolean' ], 'content_hash' => [ 'type' => 'string' ], 'total_blocks' => [ 'type' => 'integer' ], 'block_counts' => [ 'type' => 'object' ], 'tree' => [ 'type' => 'array' ], 'message' => [ 'type' => 'string' ] ], 'required' => [ 'success', 'message' ] ],
             'execute_callback' => function( $input = [] ) use ( $self ) {
                 $g = $self->guard( $input ); if ( isset( $g['err'] ) ) { return $g['err']; }
                 $post = get_post( $g['post_id'] );
@@ -648,6 +671,7 @@ class AVCF_Abilities_Gutenberg extends AVCF_Abilities_Base {
                     'classic' => AVCF_Gutenberg_Helpers::is_classic( $content ),
                     'content_hash' => AVCF_Gutenberg_Helpers::content_hash( $content ),
                     'total_blocks' => AVCF_Gutenberg_Helpers::tree_count( $tree ),
+                    'block_counts' => (object) AVCF_Gutenberg_Helpers::tree_counts_by_name( $tree ),
                     'tree' => AVCF_Gutenberg_Helpers::tree_view( $tree, $include, $max_depth ),
                     'message' => 'OK.',
                 ];
