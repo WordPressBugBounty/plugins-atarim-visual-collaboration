@@ -828,6 +828,63 @@ function atarim_beaver_find_node(int $post_id, string $node_id) {
 /**
  * @return array{ok:bool, message:string}
  */
+/**
+ * Sanitize attacker-controllable builder data before it is written to post meta.
+ *
+ * The Do It save routes allow any user who can edit_post the target post (a
+ * Contributor on their own draft) to write page-builder layout meta directly.
+ * Those update_post_meta() writes bypass the kses filtering WordPress applies to
+ * post_content, so without this a user who lacks unfiltered_html could store
+ * script-bearing HTML in a widget/node setting (e.g. a Custom HTML widget) =
+ * stored XSS that runs for editors previewing the post and for every visitor
+ * once published.
+ *
+ * Mirror WordPress core (and the builders' own save paths): a user allowed to
+ * post unfiltered HTML is trusted and the data is returned untouched — this also
+ * covers Atarim's own token requests, which run as the connected administrator;
+ * for everyone else every STRING in the structure is passed through
+ * wp_kses_post (post-content allowed tags), leaving non-string scalars (ints,
+ * bools, null, floats) and the array/object shape intact.
+ *
+ * Only the INCOMING node/widget is passed here, never the whole stored layout,
+ * so HTML a trusted user stored earlier is not stripped by a later edit.
+ *
+ * @param mixed $data array|object|scalar of incoming builder data.
+ * @return mixed the same shape, strings sanitized for non-trusted users.
+ */
+function atarim_kses_builder_data($data) {
+    if (current_user_can('unfiltered_html')) {
+        return $data;
+    }
+    return atarim_kses_strings_deep($data);
+}
+
+/**
+ * Recursively run wp_kses_post over every string leaf of an array/object,
+ * leaving non-string scalars and the structure itself unchanged.
+ *
+ * @param mixed $value
+ * @return mixed
+ */
+function atarim_kses_strings_deep($value) {
+    if (is_array($value)) {
+        foreach ($value as $k => $v) {
+            $value[$k] = atarim_kses_strings_deep($v);
+        }
+        return $value;
+    }
+    if (is_object($value)) {
+        foreach (get_object_vars($value) as $k => $v) {
+            $value->$k = atarim_kses_strings_deep($v);
+        }
+        return $value;
+    }
+    if (is_string($value)) {
+        return wp_kses_post($value);
+    }
+    return $value;
+}
+
 function atarim_beaver_replace_node(int $post_id, string $node_id, $node): array {
     $data = get_post_meta($post_id, '_fl_builder_data', true);
     if (!is_array($data) || !isset($data[$node_id])) {
@@ -845,6 +902,10 @@ function atarim_beaver_replace_node(int $post_id, string $node_id, $node): array
     if (!is_object($incoming) || (string) ($incoming->node ?? '') !== $node_id) {
         return ['ok' => false, 'message' => 'content.node must match the requested node id.'];
     }
+
+    // Sanitize the caller-supplied node (settings included) unless they may post
+    // raw HTML, so a Contributor cannot store script in a node setting.
+    $incoming = atarim_kses_builder_data($incoming);
 
     // Type and parentage describe where the node sits in the tree; letting a
     // content edit change them would silently restructure the layout.
@@ -909,6 +970,10 @@ function atarim_siteorigin_replace_widget(int $post_id, string $node_id, $widget
     if (!is_array($widget)) {
         return ['ok' => false, 'message' => 'SiteOrigin content must be a JSON object.'];
     }
+
+    // Sanitize the caller-supplied widget unless they may post raw HTML, so a
+    // Contributor cannot store script in a widget field (e.g. a Custom HTML widget).
+    $widget = atarim_kses_builder_data($widget);
 
     // panels_info carries the grid/cell placement; preserve it so an edit cannot
     // move the widget into a different cell.
@@ -1431,6 +1496,10 @@ function atarim_inline_save_handler(WP_REST_Request $request) {
         if (empty($widget['id']) || (string)$widget['id'] !== (string)$widget_id) {
             return new WP_REST_Response(['status'=>false,'message'=>'content.id must match widgetId.'], 400);
         }
+
+        // Sanitize the caller-supplied widget (settings/HTML included) unless they
+        // may post raw HTML, so a Contributor cannot store script in _elementor_data.
+        $widget = atarim_kses_builder_data($widget);
 
         $replaced = false;
         $updated_data = atarim_elementor_replace_element_by_id($elementor_data, $widget_id, $widget, $replaced);

@@ -142,7 +142,7 @@ class AVCF_Abilities_Global_Styles extends AVCF_Abilities_Base {
 
                 if ( $reset ) {
                     $empty = [ 'version' => $version, 'isGlobalStylesUserThemeJSON' => true ];
-                    $saved = wp_update_post( [ 'ID' => (int) $gid, 'post_content' => wp_json_encode( $empty ) ], true );
+                    $saved = wp_update_post( wp_slash( [ 'ID' => (int) $gid, 'post_content' => wp_json_encode( $empty ) ] ), true );
                     if ( is_wp_error( $saved ) ) {
                         return [ 'success' => false, 'message' => 'Reset failed: ' . $saved->get_error_message() ];
                     }
@@ -176,7 +176,9 @@ class AVCF_Abilities_Global_Styles extends AVCF_Abilities_Base {
                     $sanitised['version'] = $version;
                 }
 
-                $saved = wp_update_post( [ 'ID' => (int) $gid, 'post_content' => wp_json_encode( $sanitised ) ], true );
+                // Slashed as core's own global styles endpoint does, or an escaped quote
+                // in a value (a font family, a url) is unescaped and breaks the JSON.
+                $saved = wp_update_post( wp_slash( [ 'ID' => (int) $gid, 'post_content' => wp_json_encode( $sanitised ) ] ), true );
                 if ( is_wp_error( $saved ) ) {
                     return [ 'success' => false, 'message' => 'Save failed: ' . $saved->get_error_message() ];
                 }

@@ -203,6 +203,8 @@ class AVCF_MCP {
         $this->avcf_register_cluster( 'content', new AVCF_Abilities_Content() );
         $this->avcf_register_cluster( 'content', new AVCF_Abilities_Gutenberg() );
         $this->avcf_register_cluster( 'plugins', new AVCF_Abilities_Plugins() );
+        $this->avcf_register_cluster( 'plugins', new AVCF_Abilities_Update_Sandbox() );
+        $this->avcf_register_cluster( 'plugins', new AVCF_Abilities_Update_Rollback() );
         $this->avcf_register_cluster( 'themes', new AVCF_Abilities_Themes() );
         $this->avcf_register_cluster( 'themes', new AVCF_Abilities_Theme_Files() );
         $this->avcf_register_cluster( 'site', new AVCF_Abilities_Core() );
@@ -220,6 +222,7 @@ class AVCF_MCP {
         $this->avcf_register_cluster( 'site', new AVCF_Abilities_Cache() );
         $this->avcf_register_cluster( 'site', new AVCF_Abilities_Page_Cache() );
         $this->avcf_register_cluster( 'comments', new AVCF_Abilities_Comments() );
+        $this->avcf_register_cluster( 'site', new AVCF_Abilities_Code_Source() );
         $this->avcf_register_cluster( 'diagnostics', new AVCF_Abilities_ReadOnly() );
         $this->avcf_register_cluster( 'advanced', new AVCF_Abilities_Batch() );
         $this->avcf_register_cluster( 'advanced', new AVCF_Abilities_ExecutePHP() );
@@ -946,8 +949,31 @@ class AVCF_MCP {
             }
         ) );
 
-        // The catalogue advertises the whole surface, not the filtered one, so a
-        // caller that narrowed too far can always see what else it could ask for.
+        // Read/write gate. When Do It is off, narrow the server surface to
+        // Atarim's own read-only abilities before anything is advertised. Every
+        // write ability, every non-Atarim tool, and atarim/batch (a write that
+        // executes other abilities directly, which would otherwise bypass this
+        // surface) are removed — so tools/list advertises only reads, tools/call
+        // refuses anything else, AND the cluster catalogue/counts computed just
+        // below describe the reads-only surface the caller can actually reach,
+        // rather than the full read+write surface. Done here, before the
+        // cluster-header narrowing, so the catalogue still advertises the whole
+        // (gated) surface and a caller that narrowed too far can discover the
+        // other clusters it could ask for.
+        $doit_on = $this->avcf_doit_enabled();
+        if ( ! $doit_on ) {
+            $allowed = array_values( array_filter(
+                $allowed,
+                function( $name ) use ( $atarim_reads ) {
+                    return isset( $atarim_reads[ $name ] );
+                }
+            ) );
+        }
+
+        // The catalogue advertises the whole surface, not the cluster-narrowed
+        // one, so a caller that narrowed too far can always see what else it
+        // could ask for. (When Do It is off, $allowed is already the reads-only
+        // set, so the catalogue and counts match what tools/list returns.)
         $this->cluster_counts = $this->avcf_mcp_cluster_counts( $allowed );
         $description          = 'Atarim AI action layer.' . $this->avcf_mcp_cluster_catalogue( $allowed );
 
@@ -980,25 +1006,14 @@ class AVCF_MCP {
         // would hide it at exactly the moment it is needed — a caller that has
         // just found get-post-seo is about to call it forty times — so it rides
         // along with every listing, provided this site actually exposes it.
-        if ( in_array( 'atarim/batch', $tools, true )
+        // Only when Do It is on: when off, batch was removed by the read/write
+        // gate above and must stay removed (it executes other abilities, which
+        // would bypass the read-only surface), so it is never re-added here.
+        if ( $doit_on
+            && in_array( 'atarim/batch', $tools, true )
             && ! in_array( 'atarim/batch', $blocked, true )
             && ! in_array( 'atarim/batch', $allowed, true ) ) {
             $allowed[] = 'atarim/batch';
-        }
-
-        // Read/write gate. When Do It is off, narrow the server surface to
-        // Atarim's own read-only abilities. Every write ability, every non-Atarim
-        // tool, and atarim/batch (a write that executes other abilities directly,
-        // which would otherwise bypass this surface) are removed — so tools/list
-        // advertises only reads and tools/call refuses anything else. Placed last
-        // so it also overrides the atarim/batch re-add above.
-        if ( ! $this->avcf_doit_enabled() ) {
-            $allowed = array_values( array_filter(
-                $allowed,
-                function( $name ) use ( $atarim_reads ) {
-                    return isset( $atarim_reads[ $name ] );
-                }
-            ) );
         }
 
         $this->requested_clusters = $requested;

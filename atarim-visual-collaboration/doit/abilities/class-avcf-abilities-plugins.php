@@ -466,6 +466,28 @@ class AVCF_Abilities_Plugins extends AVCF_Abilities_Base {
                         'description' => 'Plugin file path relative to the plugins directory (e.g. "akismet/akismet.php"). Use list-plugins to discover this value.',
                         'minLength'   => 1,
                     ],
+                    'rollback' => [
+                        'type'        => 'boolean',
+                        'description' => 'Keep a copy of the current version and put it back automatically if the new one causes a fatal error, or if the update is not kept with confirm-update before rollback_minutes pass. Revert sooner with revert-update. Not available for the Atarim plugin itself.',
+                        'default'     => false,
+                    ],
+                    'rollback_minutes' => [
+                        'type'        => 'integer',
+                        'description' => 'Minutes to confirm the update in before it is put back (1-60).',
+                        'default'     => 10,
+                        'minimum'     => 1,
+                        'maximum'     => 60,
+                    ],
+                    'database' => [
+                        'type'                 => 'object',
+                        'description'          => 'With rollback: the plugin\'s own tables and options to keep a copy of, restored if the update is put back. Tables WordPress itself uses and settings that decide which plugins and theme run are never included. The update is not made when the copy cannot be taken.',
+                        'properties'           => [
+                            'tables'          => [ 'type' => 'array', 'items' => [ 'type' => 'string' ], 'description' => 'Table names without the site\'s table prefix, e.g. "yoast_indexable". A table that does not exist yet is dropped if the update is put back.' ],
+                            'options'         => [ 'type' => 'array', 'items' => [ 'type' => 'string' ], 'description' => 'Option names.' ],
+                            'option_prefixes' => [ 'type' => 'array', 'items' => [ 'type' => 'string' ], 'description' => 'Option name prefixes, at least three characters, e.g. "wpseo_".' ],
+                        ],
+                        'additionalProperties' => false,
+                    ],
                 ],
                 'required'             => [ 'plugin_file' ],
                 'additionalProperties' => false,
@@ -480,6 +502,18 @@ class AVCF_Abilities_Plugins extends AVCF_Abilities_Base {
                     'was_active'      => [ 'type' => 'boolean', 'description' => 'Whether the plugin was active before the update.' ],
                     'is_active'       => [ 'type' => 'boolean', 'description' => 'Whether the plugin is active after the update. If was_active is true and this is false, the plugin was left switched off.' ],
                     'message'         => [ 'type' => 'string' ],
+                    'rollback'        => [
+                        'type'        => 'object',
+                        'description' => 'With rollback: the id to confirm or revert the update by, and the unix time it is put back at unless confirmed.',
+                        'properties'  => [
+                            'id'       => [ 'type' => 'string' ],
+                            'deadline' => [ 'type' => 'integer' ],
+                            'database' => [
+                                'type'        => 'object',
+                                'description' => 'With database: the rows kept per table, the options kept, and the copy\'s size in bytes.',
+                            ],
+                        ],
+                    ],
                 ],
                 'required' => [ 'success', 'plugin_file', 'message' ],
             ],
@@ -558,6 +592,38 @@ class AVCF_Abilities_Plugins extends AVCF_Abilities_Base {
                     ];
                 }
 
+                $stash = null;
+                if ( ! empty( $input['rollback'] ) ) {
+                    if ( AVCF_Update_Rollback::is_own_plugin( $plugin_file ) ) {
+                        return [
+                            'success'          => false,
+                            'plugin_file'      => $plugin_file,
+                            'previous_version' => $current_version,
+                            'new_version'      => $new_version,
+                            'message'          => 'Rollback is not available for the Atarim plugin itself; update it without rollback.',
+                        ];
+                    }
+                    $live  = dirname( $plugin_file ) === '.' ? WP_PLUGIN_DIR . '/' . $plugin_file : WP_PLUGIN_DIR . '/' . dirname( $plugin_file );
+                    $stash = AVCF_Update_Rollback::stash( 'plugin', $live );
+                    if ( ! is_wp_error( $stash ) && ! empty( $input['database'] ) ) {
+                        $kept  = $stash;
+                        $stash = AVCF_Update_Rollback::snapshot_database( $stash, (array) $input['database'] );
+                        if ( is_wp_error( $stash ) ) {
+                            AVCF_Update_Rollback::discard( $kept );
+                        }
+                    }
+                    if ( is_wp_error( $stash ) ) {
+                        return [
+                            'success'          => false,
+                            'plugin_file'      => $plugin_file,
+                            'previous_version' => $current_version,
+                            'new_version'      => $new_version,
+                            'outcome'          => $stash->get_error_code() === 'rollback_database_failed' ? 'database_not_kept' : 'not_updated',
+                            'message'          => 'Not updated: ' . $stash->get_error_message(),
+                        ];
+                    }
+                }
+
                 // Silent upgrader skin — no HTML output during MCP request.
                 $skin     = new \WP_Ajax_Upgrader_Skin();
                 $upgrader = new \Plugin_Upgrader( $skin );
@@ -575,6 +641,15 @@ class AVCF_Abilities_Plugins extends AVCF_Abilities_Base {
                 // result); false/WP_Error/empty for that key means the upgrade did
                 // not succeed.
                 $result = ( is_array( $results ) && array_key_exists( $plugin_file, $results ) ) ? $results[ $plugin_file ] : false;
+
+                // The previous copy is armed only once the update landed; a failed
+                // update leaves the old files in place and needs no rollback.
+                $rollback = null;
+                if ( $stash !== null ) {
+                    $rollback = ( ! is_wp_error( $result ) && ! empty( $result ) )
+                        ? AVCF_Update_Rollback::arm( $stash, $current_version, $new_version, isset( $input['rollback_minutes'] ) ? $input['rollback_minutes'] : AVCF_Update_Rollback::DEFAULT_MINUTES )
+                        : AVCF_Update_Rollback::discard( $stash );
+                }
 
                 // Belt-and-suspenders: bulk mode should not deactivate, but if the
                 // plugin was active and somehow came back off after a successful
@@ -624,6 +699,7 @@ class AVCF_Abilities_Plugins extends AVCF_Abilities_Base {
                     'new_version'      => $installed_version,
                     'was_active'       => $was_active,
                     'is_active'        => $is_active_after,
+                    'rollback'         => $rollback,
                     'message'          => $was_active && ! $is_active_after
                         ? sprintf(
                             'Plugin updated from %s to %s, but it was left DEACTIVATED and could not be reactivated automatically%s. Reactivate it before relying on the site.',

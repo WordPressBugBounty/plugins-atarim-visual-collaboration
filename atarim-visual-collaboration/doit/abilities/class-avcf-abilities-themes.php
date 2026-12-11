@@ -466,6 +466,18 @@ class AVCF_Abilities_Themes extends AVCF_Abilities_Base {
                         'description' => 'Stylesheet slug of the theme to update.',
                         'minLength'   => 1,
                     ],
+                    'rollback' => [
+                        'type'        => 'boolean',
+                        'description' => 'Keep a copy of the current version and put it back automatically if the new one causes a fatal error, or if the update is not kept with confirm-update before rollback_minutes pass. Revert sooner with revert-update.',
+                        'default'     => false,
+                    ],
+                    'rollback_minutes' => [
+                        'type'        => 'integer',
+                        'description' => 'Minutes to confirm the update in before it is put back (1-60).',
+                        'default'     => 10,
+                        'minimum'     => 1,
+                        'maximum'     => 60,
+                    ],
                 ],
                 'required'             => [ 'stylesheet' ],
                 'additionalProperties' => false,
@@ -478,6 +490,14 @@ class AVCF_Abilities_Themes extends AVCF_Abilities_Base {
                     'from_version'   => [ 'type' => 'string' ],
                     'to_version'     => [ 'type' => 'string' ],
                     'message'        => [ 'type' => 'string' ],
+                    'rollback'       => [
+                        'type'        => 'object',
+                        'description' => 'With rollback: the id to confirm or revert the update by, and the unix time it is put back at unless confirmed.',
+                        'properties'  => [
+                            'id'       => [ 'type' => 'string' ],
+                            'deadline' => [ 'type' => 'integer' ],
+                        ],
+                    ],
                 ],
                 'required' => [ 'success', 'stylesheet', 'message' ],
             ],
@@ -527,9 +547,31 @@ class AVCF_Abilities_Themes extends AVCF_Abilities_Base {
                     ];
                 }
 
+                $stash = null;
+                if ( ! empty( $input['rollback'] ) ) {
+                    $stash = AVCF_Update_Rollback::stash( 'theme', $theme->get_stylesheet_directory() );
+                    if ( is_wp_error( $stash ) ) {
+                        return [
+                            'success'      => false,
+                            'stylesheet'   => $stylesheet,
+                            'from_version' => $from_version,
+                            'to_version'   => '',
+                            'message'      => 'Not updated: ' . $stash->get_error_message(),
+                        ];
+                    }
+                }
+
                 $skin     = new \WP_Ajax_Upgrader_Skin();
                 $upgrader = new \Theme_Upgrader( $skin );
                 $result   = $upgrader->upgrade( $stylesheet );
+
+                // Armed only once the update landed; a failed update needs no rollback.
+                $rollback = null;
+                if ( $stash !== null ) {
+                    $rollback = ( ! is_wp_error( $result ) && $result !== false )
+                        ? AVCF_Update_Rollback::arm( $stash, $from_version, isset( $update_list[ $stylesheet ]['new_version'] ) ? $update_list[ $stylesheet ]['new_version'] : '', isset( $input['rollback_minutes'] ) ? $input['rollback_minutes'] : AVCF_Update_Rollback::DEFAULT_MINUTES )
+                        : AVCF_Update_Rollback::discard( $stash );
+                }
 
                 if ( is_wp_error( $result ) ) {
                     return [
@@ -565,6 +607,7 @@ class AVCF_Abilities_Themes extends AVCF_Abilities_Base {
                     'stylesheet'   => $stylesheet,
                     'from_version' => $from_version,
                     'to_version'   => $to_version,
+                    'rollback'     => $rollback,
                     'message'      => sprintf( 'Theme updated from %s to %s.', $from_version, $to_version ),
                 ];
             },

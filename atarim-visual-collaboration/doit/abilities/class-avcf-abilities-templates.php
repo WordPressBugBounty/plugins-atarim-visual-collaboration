@@ -460,12 +460,14 @@ class AVCF_Abilities_Templates extends AVCF_Abilities_Base {
             $postarr['post_excerpt'] = $description;
         }
 
+        // wp_insert_post unslashes its input, so slash it first or a backslash
+        // in the markup (a regex in an inline script) is lost on save.
         $is_update = $existing && ! empty( $existing->wp_id );
         if ( $is_update ) {
             $postarr['ID'] = (int) $existing->wp_id;
-            $wp_id         = wp_update_post( $postarr, true );
+            $wp_id         = wp_update_post( wp_slash( $postarr ), true );
         } else {
-            $wp_id = wp_insert_post( $postarr, true );
+            $wp_id = wp_insert_post( wp_slash( $postarr ), true );
         }
 
         if ( is_wp_error( $wp_id ) ) {

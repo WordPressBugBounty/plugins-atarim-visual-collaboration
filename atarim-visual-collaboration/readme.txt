@@ -1,10 +1,10 @@
 === Atarim - AI Agency & MCP Server for WordPress: Edit Pages, Fix Code, Update Plugins, SEO & Client Feedback ===
 Contributors: wpfeedback, pratapdungrani
 Tags: ai, mcp, agency, client feedback, automation, seo, connector
-Stable tag: 5.2.1
+Stable tag: 5.2.2
 Requires at least: 6.0
 Requires PHP: 7.4
-Tested up to: 7.1.4
+Tested up to: 7.2
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -299,6 +299,11 @@ A free account includes one site and 200 AI credits. The paid plan is $67 a mont
 10. A workflow template. When a page review finishes, open a task for every critical issue and post it to Slack. You see the trigger, the actions and the credit cost before it runs.
 
 == Changelog ==
+
+= 5.2.2 =
+* **Safer plugin and theme updates** – Atarim can now test a plugin or theme update on a throwaway sandbox copy before applying it, and automatically roll the update back if the new version causes a fatal error or isn't confirmed in time – so a bad update no longer takes the site down.
+* **Website publishing: head tags** – a page published to WordPress from an Atarim website now gets a meta description and Open Graph tags from its excerpt when no SEO plugin is handling them (Yoast, Rank Math, AIOSEO, SEOPress, The SEO Framework, Slim SEO, Squirrly, SmartCrawl or Genesis). Draft, protected and preview pages print nothing.
+* **Security fix (stored content)** – closed a gap where a lower-privileged user, such as a Contributor on their own draft, could store script in page-builder content through the editing tools. Incoming builder content is now sanitised for users who aren't allowed to post raw HTML, matching WordPress's own rules.
 
 = 5.2.1 =
 * **"Do It" now has a read-only mode** – when Do It is turned off, Atarim's assistant can still read your site (content, settings and status) but can no longer make any changes: every write action, along with tools provided by other plugins, is hidden and blocked until you turn Do It back on. Previously, turning Do It off switched the connection off entirely.
